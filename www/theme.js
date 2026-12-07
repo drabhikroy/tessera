@@ -121,7 +121,7 @@
 
   Shiny.addCustomMessageHandler("set-palette", applyPalette);
     Shiny.addCustomMessageHandler("tour-seen", function (unused) {
-      try { window.localStorage.setItem(TOUR_KEY, "yes"); } catch (e) {}
+      markTourSeen();
     });
     /* Told once per session, after the connection opens, so the server
        knows whether this is a first visit. */
@@ -129,6 +129,107 @@
       Shiny.setInputValue("tour_seen", tourSeen());
     });
   }
+
+  /* The walkthrough steps between slides here, inside one open dialog,
+     so moving on never closes and reopens it. The slide that leaves and
+     the slide that arrives cross fade, which reduced motion turns off.
+     Each slide's picture is an animated drawing with a clock of its own,
+     which ran down while the slide was hidden, so the clock is set back
+     to zero as the slide appears and the drawing plays from the start.
+     The left and right arrow keys step too, and the new slide's title is
+     read out for anyone using a screen reader. */
+  function tourGo(modal, step) {
+    var stage = modal.querySelector(".tour-stage");
+    if (!stage) return;
+    var count = Number(stage.getAttribute("data-count"));
+    step = Math.max(1, Math.min(count, step));
+    stage.setAttribute("data-step", String(step));
+    var slides = stage.querySelectorAll(".tour-slide");
+    Array.prototype.forEach.call(slides, function (slide, i) {
+      var on = i + 1 === step;
+      slide.classList.toggle("on", on);
+      if (on) {
+        slide.removeAttribute("aria-hidden");
+        var art = slide.querySelector("svg");
+        if (art && art.setCurrentTime) {
+          try {
+            art.setCurrentTime(0);
+            if (art.unpauseAnimations) art.unpauseAnimations();
+          } catch (e) {}
+        }
+      } else {
+        slide.setAttribute("aria-hidden", "true");
+      }
+    });
+    Array.prototype.forEach.call(modal.querySelectorAll(".tour-dot"),
+      function (dot, i) { dot.classList.toggle("on", i + 1 === step); });
+    var back = modal.querySelector(".tour-back");
+    var next = modal.querySelector(".tour-next");
+    var start = modal.querySelector(".tour-start");
+    if (back) back.hidden = step === 1;
+    if (next) next.hidden = step === count;
+    if (start) start.hidden = step !== count;
+    /* Focus stays on the control the reader is using. When the one they
+       pressed disappears, at either end, it moves to the one that took
+       its place, so the keyboard is never left on nothing. */
+    var active = document.activeElement;
+    if (active && active.hidden) {
+      var landing = step === count ? start : next;
+      if (landing && !landing.hidden) landing.focus();
+    }
+    var live = modal.querySelector(".tour-live");
+    var title = slides[step - 1] && slides[step - 1].querySelector(".tour-title");
+    if (live && title) {
+      live.textContent = "Slide " + step + " of " + count + ": " + title.textContent;
+    }
+  }
+
+  function tourStep(modal) {
+    var stage = modal && modal.querySelector(".tour-stage");
+    return stage ? Number(stage.getAttribute("data-step")) : 1;
+  }
+
+  function markTourSeen() {
+    try { window.localStorage.setItem(TOUR_KEY, "yes"); } catch (e) {}
+  }
+
+  /* The dialog holding the walkthrough. Shiny puts the class given to
+     modalDialog() on the dialog's body rather than on the dialog, and
+     the buttons sit in the footer outside that body, so the walkthrough
+     is found by its slides instead. */
+  function tourDialogOf(el) {
+    var modal = el && el.closest ? el.closest(".modal") : null;
+    return modal && modal.querySelector(".tour-stage") ? modal : null;
+  }
+
+  document.addEventListener("click", function (ev) {
+    var target = ev.target;
+    if (!target || !target.closest) return;
+    var modal = tourDialogOf(target);
+    if (!modal) return;
+    if (target.closest(".tour-next")) {
+      tourGo(modal, tourStep(modal) + 1);
+    } else if (target.closest(".tour-back")) {
+      tourGo(modal, tourStep(modal) - 1);
+    } else if (target.closest("[data-dismiss='modal'], [data-bs-dismiss='modal']")) {
+      /* Skipping counts as having seen it. Without this a reader who
+         skipped met the walkthrough again on every visit. */
+      markTourSeen();
+    }
+  });
+
+  document.addEventListener("keydown", function (ev) {
+    var stage = document.querySelector(".modal.show .tour-stage");
+    var modal = tourDialogOf(stage);
+    if (!modal) return;
+    if (ev.key === "ArrowRight") {
+      tourGo(modal, tourStep(modal) + 1);
+      ev.preventDefault();
+    } else if (ev.key === "ArrowLeft") {
+      tourGo(modal, tourStep(modal) - 1);
+      ev.preventDefault();
+    }
+  });
 
   /* Restore the mode chosen on a previous visit, then make sure the
      toggle label matches whatever is actually on screen. */

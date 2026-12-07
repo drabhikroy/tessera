@@ -16,4 +16,4 @@
 
 APP_NAME    <- "Tessera"
 APP_TAG     <- "From relationships to structure."
-APP_VERSION <- "0.25.1"
+APP_VERSION <- "1.0.0"

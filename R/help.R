@@ -23,11 +23,15 @@
 
 # One section. The heading is a question a person would actually ask,
 # not the name of a feature, because a reader scanning this list is
-# looking for their problem rather than for our vocabulary.
-help_section <- function(question, ..., open = FALSE) {
+# looking for their problem rather than for our vocabulary. Where the
+# answer is about parts of the screen, `show` names them, and a Show me
+# button at the foot of the answer walks the reader through each one in
+# place (see R/show_me.R).
+help_section <- function(question, ..., open = FALSE, show = NULL) {
   tags$details(class = "help-section", open = if (open) NA else NULL,
     tags$summary(question),
-    div(class = "help-body", ...))
+    div(class = "help-body", ...,
+      if (length(show)) show_me_button(show)))
 }
 
 # A short labeled definition, used where a term in the app needs one
@@ -73,12 +77,53 @@ help_body <- function() {
         "give each connection a strength, and without it every",
         "connection counts the same.")),
       tags$p(paste(
-        "Save it as a CSV. Nothing else needs preparing: no identifier",
-        "scheme, no dates, no ordering. The names can be people, teams,",
-        "organizations, or anything else that connects to something.")),
+        "Save it as a CSV, or as a tab or semicolon separated file.",
+        "Nothing else needs preparing: no identifier scheme, no dates,",
+        "no ordering. The names can be people, teams, organizations, or",
+        "anything else that connects to something.")),
       tags$p(class = "help-aside", paste(
         "If you would rather see what the app does before preparing",
-        "anything, two sample networks are in the Source menu."))),
+        "anything, four sample networks are in the Source menu."))),
+
+    # Formats come right after the first question because the next
+    # thing a reader with data asks is whether theirs will do. Matrices
+    # and network files are how most people hold a network they did not
+    # collect themselves, and the limits are stated so a refusal later
+    # is not a surprise.
+    help_section("Which other files can I bring",
+      tags$p(paste(
+        "A who by whom matrix, the shape UCINET, Excel, and most survey",
+        "tools export: names down the first column, the same names",
+        "across the top, and a number in each cell. Zero means no tie.",
+        "A matrix that mirrors itself is read without direction, and",
+        "any other matrix is read from row to column.")),
+      tags$p(paste(
+        "A network file from another program: GraphML, GML, or Pajek",
+        "(.net). Whatever such a file records about each person, such",
+        "as a department or a role, comes along as a people file would.",
+        "Files up to 20 MB are read, and a GraphML file that declares",
+        "its own entities is refused, since a network never needs them."))),
+
+    # The people file is optional and says so first. A reader who meets
+    # a second file input with no explanation assumes it is required.
+    help_section("What is a people file, and do I need one",
+      tags$p(paste(
+        "It is optional. A people file is a second table with one row",
+        "per person: their name, exactly as the tie list writes it, in",
+        "the first column, and anything you know about them in the rest,",
+        "such as team, site, or role. Choose it under People beside the",
+        "tie list.")),
+      tags$p(paste(
+        "With one, the map can be colored by any of those columns, the",
+        "Research tab shows how much each team keeps to itself and who",
+        "brokers between teams, and the Statistics tab can test whether",
+        "the teams are more closed than chance. A column with a",
+        "different value for nearly everyone, such as an email address,",
+        "cannot group anyone and is set aside.")),
+      tags$p(class = "help-aside", paste(
+        "The product studio sample comes with team and site, and the",
+        "two directed samples with seniority, so you can try this",
+        "before preparing anything."))),
 
     help_section("Where does my data go",
       tags$p(paste(
@@ -92,7 +137,7 @@ help_body <- function() {
         "panel are sent there when you press Restate. The network data",
         "itself is never sent, even then."))),
 
-    help_section("What is the fastest way to see whether this is useful",
+    help_section("What is the fastest way to see whether this is useful", show = c("source", "map", "reading"),
       tags$p(paste(
         "Open a sample network, read the four cards beside the map, and",
         "click one person. That is the whole app in about a minute. The",
@@ -103,7 +148,7 @@ help_body <- function() {
     # This section and the next two are the questions the reading panel
     # answers in passing but that a reader often wants stated plainly
     # somewhere they can go back to.
-    help_section("What do the shapes and colors mean",
+    help_section("What do the shapes and colors mean", show = c("map", "color"),
       tags$p(paste(
         "Both mark the group a person belongs to. The shape comes first",
         "and the color supports it, which is why the map still works in",
@@ -113,9 +158,10 @@ help_body <- function() {
         "connect to each other more than they connect to everyone else.",
         "The app does not know what a group means. A group is often a",
         "team, a location, or a shared piece of work, and the data",
-        "cannot say which."))),
+        "cannot say which. A people file lets you check, by coloring",
+        "the map by team or site instead."))),
 
-    help_section("Why is one person bigger than another",
+    help_section("Why is one person bigger than another", show = "size",
       tags$p(paste(
         "Size follows whichever measure is chosen under Size by. It is",
         "the same number the people table reports in that column, so the",
@@ -168,7 +214,7 @@ help_body <- function() {
     # Two capabilities that a reader will not find by poking at the map,
     # because neither is a property of a person and neither has a
     # control that looks like what it does.
-    help_section("How do I find the route between two people",
+    help_section("How do I find the route between two people", show = "route",
       tags$p(paste(
         "Under the reading panel, choose two names and press Show the",
         "route. The shortest chain of connections between them lights up",
@@ -198,7 +244,87 @@ help_body <- function() {
         "Both are marked with a dashed heavier line as well as a color,",
         "so they survive the monochrome setting."))),
 
-    help_section("How do I look at one person on their own",
+    help_section("What can the map be colored by", show = "color",
+      tags$p(paste(
+        "Color by, in the row above the map, switches what the shapes",
+        "and colors mean. Groups in the ties is the default. Core and",
+        "periphery splits people into the densely tied center and the",
+        "loosely tied edge. Positions groups people who are tied to the",
+        "same others. Any column of a people file appears here too.")),
+      tags$p(paste(
+        "The people stay where they are when the coloring changes, so",
+        "you can switch back and forth and watch which boundaries move.",
+        "The key, the ties marked as crossing between groups, and the",
+        "downloaded figure all follow the coloring."))),
+
+    # The two ways to move people, side by side, because they answer
+    # different questions and a reader reaching for one may want the
+    # other.
+    help_section("Moving people on the map", show = c("map", "springs"),
+      tags$p(paste(
+        "Drag anyone to move them. With springs on, the people tied to",
+        "them follow, the pull growing weaker a few ties out, and when",
+        "you let go they stay where you put them while everyone else",
+        "springs back into place. It is the quickest way to see what a",
+        "person is attached to and how firmly. The springs button on the",
+        "map turns this off, so a drag moves only that one person.")),
+      tags$p(paste(
+        "Live layout is the other way: it rearranges the whole map with",
+        "forces, from scratch, and stops once it settles. Double press a",
+        "person, or press P with them focused, to pin them in place for",
+        "either. Drag empty space to move the whole map; flick it and it",
+        "glides to a stop."))),
+
+    # Written for a reader deciding between layouts, so it opens with
+    # where the choice lives and closes with the reassurance that the
+    # choice cannot change any result.
+    help_section("Which layout should I use", show = c("layout", "next_layout", "compare"),
+      tags$p(paste(
+        "Layout, in the row above the map, lists every arrangement that",
+        "suits this network, and the button with an arrow on the map",
+        "steps through them one at a time. The change is immediate:",
+        "every layout is worked out ahead of time and kept in the",
+        "browser, so switching never waits for anything. People glide",
+        "to their new places, so you can follow someone across the",
+        "change, and the selection, the zoom, and the coloring stay as",
+        "they were.")),
+      tags$p(paste(
+        "The first entry is the recommendation. A network with no",
+        "loops is drawn as a tree, and ties that all run one way with",
+        "no cycles are drawn in layers. Otherwise every layout is drawn",
+        "and measured on how many ties cross, how closely distances on",
+        "the map follow the steps between people, how cleanly the",
+        "groups separate, and how many people sit on top of someone",
+        "else, and the best balance wins, with crossings counting",
+        "most. The Research tab shows the comparison and says why the",
+        "recommendation won. Networks of more than",
+        LAYOUT_COMPARE_LIMIT, "people open in the force layout",
+        "without waiting for the comparison, which the Research tab",
+        "can run on request.")),
+      tags$p(paste(
+        "No layout changes a single number. The measures, the groups,",
+        "and the reading come from the ties, never from where people",
+        "sit, so choose the one that makes the picture easiest to read.",
+        "The figure you download and the R script both use the layout",
+        "on screen."))),
+
+    # Written as the steps a reader takes, since the control lives on
+    # the person card and is easy to miss until someone is chosen.
+    help_section("What happens if someone leaves",
+      tags$p(paste(
+        "Choose a person and press What if they left. They fade on the",
+        "map, their ties drop out, and anyone who would lose every route",
+        "to the rest of the network is ringed and named. The panel says",
+        "how many pairs of people could still reach each other and how",
+        "much longer the routes would become.")),
+      tags$p(paste(
+        "Add more people to try a group leaving together, and bring",
+        "anyone back from the buttons under the card. The Research tab",
+        "ranks everyone by how much their departure alone would cost,",
+        "and offers the three departures that would cost the most",
+        "together."))),
+
+    help_section("How do I look at one person on their own", show = c("find", "everyone"),
       tags$p(paste(
         "Click them on the map, or press Tab until they have focus and",
         "then Enter. Everything past their reach dims and the panel",
@@ -206,17 +332,23 @@ help_body <- function() {
         "whole network, to step out.")))
       ),
       help_group("Going further",
-    help_section("What is in the Research tab",
+    help_section("What is in the Research tab", show = "research",
       tags$p(paste(
         "The same network, with the statistics rather than the",
         "sentences: extended centralities, a choice of community",
-        "detection algorithms, global diagnostics, and the dyad and",
-        "triad census.")),
+        "detection algorithms, global diagnostics, the dyad and triad",
+        "census, core and periphery, structural equivalence positions,",
+        "and a ranking of whose departure would cost the network most.",
+        "With a people file it adds how each property's categories mix",
+        "and the brokerage roles between them.")),
       tags$p(paste(
         "It also writes a runnable script that reproduces the analysis",
-        "outside the app, in either igraph or tidygraph and ggraph. Take",
-        "the first to drop into an existing analysis, the second to stay",
-        "in the tidyverse and get a publishable figure."))),
+        "outside the app, in either igraph or tidygraph and ggraph. Both",
+        "draw every view of the map: the groups found in the ties, core",
+        "and periphery, positions, a property from your people file, and",
+        "who is cut off when people leave. Take the first to drop into an",
+        "existing analysis, the second to stay in the tidyverse and get",
+        "maps you can restyle and save with ggsave()."))),
 
     help_section("Which community algorithm should I use",
       tags$p(paste(
@@ -230,9 +362,54 @@ help_body <- function() {
         "sharply, the boundaries are weak and any story built on them",
         "should say so."))),
 
-    # The Research tab grew four measures that a reader will not have
-    # met in the Explore tab, and a column headed constraint with no
-    # explanation anywhere is worse than no column.
+    # Each role gets one line, because the five names sound alike and
+    # a reader needs to compare them side by side rather than read a
+    # paragraph about each. The citation is given for anyone writing up
+    # a result that uses them.
+    help_section("What do the brokerage roles mean",
+      tags$p(paste(
+        "They come from Gould and Fernandez (1989) and need a people",
+        "file. A broker is the middle person on a path of two ties whose",
+        "ends are not tied to each other, and the role depends on which",
+        "of the three share a category.")),
+      help_term("Coordinator", "All three in the same category."),
+      help_term("Consultant", paste(
+        "The two ends share a category and the broker is from another.")),
+      help_term("Representative", paste(
+        "The broker shares a category with the sender and passes",
+        "something out to another category.")),
+      help_term("Gatekeeper", paste(
+        "The broker shares a category with the receiver and lets",
+        "something in from outside.")),
+      help_term("Liaison", "All three in different categories."),
+      tags$p(class = "help-aside", paste(
+        "Representative and gatekeeper differ only by direction, so on a",
+        "network without direction they are counted together."))),
+
+    # The three ideas the Research tab adds beyond the classical
+    # measures, each with its source, since a reader citing a number
+    # needs the paper behind it.
+    help_section("What are core and periphery, and positions",
+      help_term("Core and periphery", paste(
+        "Borgatti and Everett (1999). The best split of the network into",
+        "a core whose members are tied to each other and a periphery",
+        "whose members are not. The fit is the correlation between the",
+        "network and that ideal: near one is a clear core, near zero",
+        "means the network has none worth naming.")),
+      help_term("Positions", paste(
+        "Structural equivalence (Lorrain and White 1971). People are",
+        "grouped by how alike their ties are, so two people who never",
+        "speak share a position when they deal with the same others.",
+        "The number of positions is the one that separates them most",
+        "cleanly, by average silhouette (Rousseeuw 1987).")),
+      help_term("Fragmentation", paste(
+        "Borgatti (2006). The share of pairs of people who cannot reach",
+        "each other at all, used to rank whose departure would cost the",
+        "network the most."))),
+
+    # The Research tab holds measures a reader will not have met in the
+    # Explore tab, and a column headed constraint with no explanation
+    # anywhere is worse than no column.
     help_section("What are the measures in the Research tab",
       help_term("Constraint", paste(
         "Burt's measure of how far a person's contacts are already",
@@ -273,7 +450,7 @@ help_body <- function() {
     # The Statistics tab is the one place in the app that produces a
     # number a reader might put in a report, so the section explaining
     # it leads with what the number cannot support.
-    help_section("What is the Statistics tab for",
+    help_section("What is the Statistics tab for", show = c("stat_null", "run_stats"),
       tags$p(paste(
         "Every number in the Research tab describes what is in front of",
         "you. A network of a given size and density already has a",
@@ -328,12 +505,14 @@ help_body <- function() {
     # group says plainly which things persist on their own and which do
     # not, rather than only how to press Save.
       help_group("Keeping your work",
-    help_section("How do I save what I am looking at",
+    help_section("How do I save what I am looking at", show = "save",
       tags$p(paste(
         "Save, beside the network menu, writes a session file. It holds",
         "the connections themselves along with how you were looking at",
         "them: the sizing measure, the labels, the sort order, the",
-        "strength filter, the color setting, and any selected person.")),
+        "strength filter, the color setting, what the map is colored",
+        "by, anyone taken out in a what if, the people file if there is",
+        "one, and any selected person.")),
       tags$p(paste(
         "Resume reads one back. Because the file carries its own copy of",
         "the connections, it works even if the original spreadsheet has",
@@ -352,20 +531,28 @@ help_body <- function() {
 
     help_section("How do I get a figure or a table out",
       tags$p(paste(
-        "Three downloads sit above the people table. People writes the",
+        "The downloads sit above the people table. People writes the",
         "full table as CSV, Summary writes the reading panel as text",
-        "with its caveat attached, and Map figure writes the map as a",
-        "PNG on a white background.")),
+        "with its caveat attached, and Everything writes every table,",
+        "both scripts, and the figure into one ZIP.")),
       tags$p(paste(
-        "The figure follows your color setting, since a setting chosen",
-        "for a reason should survive the export.")))
+        "The map figure comes as PNG, SVG, or PDF, at the width of a",
+        "single journal column, one and a half columns, two columns, or",
+        "a slide. SVG and PDF keep their text as text, so it can be set",
+        "in a journal's own type. The figure follows your color setting",
+        "and whatever the map is colored by.")),
+      tags$p(class = "help-aside", paste(
+        "A cell in an exported table that begins with an equals sign,",
+        "plus, minus, or at sign is written with a leading apostrophe,",
+        "so a spreadsheet shows it as text rather than running it as a",
+        "formula.")))
       ),
       help_group("The optional model",
     # The model sections lead with what it does not do. Readers arrive
     # at this feature either expecting an assistant or suspecting their
     # data is being sent somewhere, and both are answered before the
     # instructions start.
-    help_section("What does the local model do, and do I need one",
+    help_section("What does the local model do, and do I need one", show = "models",
       tags$p(paste(
         "It rewords the reading panel in its own voice. That is all. It",
         "never produces a number, never sees the network, and its answer",
@@ -386,13 +573,15 @@ help_body <- function() {
       tags$p(paste(
         "Managed downloads the runtime into a folder belonging to this",
         "app and runs it from there. Nothing is installed into the",
-        "system, and deleting that folder undoes all of it. Windows is",
-        "offered the guided route only, because the vendor ships an",
-        "installer there rather than an archive.")),
+        "system, and deleting that folder undoes all of it, models",
+        "included. The download is checked against the checksum the",
+        "vendor publishes before it is opened, and a mismatch installs",
+        "nothing. Windows is offered the guided route.")),
       tags$p(class = "help-aside", paste(
-        "The first install is a download of roughly 500 MB and the first",
-        "start can take up to half a minute. Both report progress, and",
-        "pressing the control again while it works does nothing."))),
+        "The first install is a download of about 200 MB on macOS and",
+        "about 1.7 GB on Linux, and the first start can take up to half",
+        "a minute. Both report progress, and pressing the control again",
+        "while it works does nothing."))),
 
     help_section("Which model should I choose",
       tags$p(paste(
@@ -413,8 +602,9 @@ help_body <- function() {
       tags$p(paste(
         "The app names what the file needs rather than what the parser",
         "objected to, so start with the message it gave you. The usual",
-        "causes are a file that is not comma separated, a first row that",
-        "is data rather than column names, or only one column.")),
+        "causes are a first row that is data rather than column names,",
+        "only one column, or a network file whose ending does not match",
+        "what is inside it.")),
       tags$p(paste(
         "A quick test: open a sample network. If that works, the app is",
         "fine and the file is the thing to look at."))),
@@ -432,8 +622,10 @@ help_body <- function() {
     # The three answers here are in order of how much they change: hide
     # connections, then narrow to one group, then give the map more
     # room. A reader who starts with full screen still has the tangle.
-    help_section("The map looks tangled or too crowded",
+    help_section("The map looks tangled or too crowded", show = c("layout", "fullscreen"),
       tags$p(paste(
+        "Try another layout first: Groups apart, Stress, or Backbone",
+        "often opens a tangle that the force layout leaves knotted.",
         "Raise Least tie strength to hide the weakest connections, which",
         "usually reveals the structure underneath. Choosing a group in",
         "the key lights only that group. Names on the map can be set to",
@@ -444,8 +636,8 @@ help_body <- function() {
 
     # This one names the audit on purpose. A reader who cannot separate
     # two groups should know the difference between a limit of the
-    # design and a fault we would want reported.
-    help_section("I cannot tell two groups apart",
+    # design and a fault worth reporting.
+    help_section("I cannot tell two groups apart", show = c("color", "settings"),
       tags$p(paste(
         "Settings holds five color settings: standard, three tuned for",
         "different kinds of color vision, and one that removes color",
@@ -470,8 +662,17 @@ help_body <- function() {
       )
     ),
 
-    tags$p(class = "help-foot", paste0(
-      "Still stuck, or found something wrong? The repository holds an",
-      " issue tracker. ", APP_NAME, " ", APP_VERSION, "."))
+    tags$p(class = "help-foot",
+      paste0(APP_NAME, " ", APP_VERSION, ". Copyright 2026 Abhik Roy, ",
+             "released under the "),
+      tags$a(href = "https://polyformproject.org/licenses/noncommercial/1.0.0",
+             target = "_blank", rel = "noopener", .noWS = "outside",
+             "PolyForm Noncommercial License 1.0.0"),
+      ". The newest version is always on the ",
+      tags$a(href = "https://github.com/drabhikroy/tessera/releases/latest",
+             target = "_blank", rel = "noopener", .noWS = "outside",
+             "releases page"),
+      ", and the repository holds an issue tracker for anything that",
+      " is wrong.")
   )
 }

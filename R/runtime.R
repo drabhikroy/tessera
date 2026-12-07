@@ -39,22 +39,26 @@ host_platform <- function() {
   arch <- R.version$arch
   if (identical(as.character(info["sysname"]), "Darwin")) {
     return(list(id = "darwin", label = "macOS",
-                asset = "ollama-darwin.tgz"))
+                asset = "ollama-darwin.tgz", packing = "gzip"))
   }
   if (identical(as.character(info["sysname"]), "Linux")) {
     asset <- if (grepl("aarch64|arm", arch)) {
-      "ollama-linux-arm64.tgz"
+      "ollama-linux-arm64.tar.zst"
     } else {
-      "ollama-linux-amd64.tgz"
+      "ollama-linux-amd64.tar.zst"
     }
-    return(list(id = "linux", label = "Linux", asset = asset))
+    return(list(id = "linux", label = "Linux", asset = asset,
+                packing = "zstd"))
   }
   if (identical(as.character(info["sysname"]), "Windows")) {
-    # Windows ships an installer rather than an archive, so the managed
-    # route cannot be offered honestly there.
-    return(list(id = "windows", label = "Windows", asset = NA_character_))
+    # The vendor does publish a Windows archive, but the managed route
+    # starts and stops a server process in ways that have only been
+    # exercised on macOS and Linux, so Windows gets the guided route.
+    return(list(id = "windows", label = "Windows", asset = NA_character_,
+                packing = NA_character_))
   }
-  list(id = "unknown", label = "this system", asset = NA_character_)
+  list(id = "unknown", label = "this system", asset = NA_character_,
+       packing = NA_character_)
 }
 
 # The one command a reader needs for the guided route, per platform.
@@ -117,9 +121,6 @@ machine_report <- function() {
   )
 }
 
-# Is a server answering at this address, and what does it hold. The
-# check is a plain request for the model list, which is the cheapest
-# thing an Ollama server will answer.
 # Whether a server address points at this machine. The app promises
 # that nothing leaves the computer, and the only way anything could is a
 # model address that names another one. That can be deliberate, such as
@@ -136,7 +137,47 @@ is_local_address <- function(url) {
     grepl("^127(\\.[0-9]{1,3}){3}$", host) || grepl("\\.localhost$", host)
 }
 
+# Whether a model address is one this app will send a request to. Only
+# plain web addresses qualify. curl would also follow file and other
+# schemes, and an address read from a preferences file or typed into a
+# box should never be able to turn a status check into a read of a local
+# file.
+valid_model_address <- function(url) {
+  is.character(url) && length(url) == 1 && !is.na(url) &&
+    nchar(url) <= 2048 && !grepl("[[:space:][:cntrl:]]", url) &&
+    grepl("^https?://[^/?#@]+", url, ignore.case = TRUE)
+}
+
+# Whether the person using this session is sitting at this machine.
+# Tessera is a local app, but nothing stops someone from serving it to
+# others, and in that case the controls that download a runtime, start
+# a process, or read the hardware would act on the server for whoever
+# opened the page. The address comes from the socket itself, not from
+# anything the page sends, and a forwarding header means a proxy stands
+# in front, so the real visitor is somewhere else. A session with no
+# request at all is a test harness, which is local by construction.
+client_is_local <- function(request) {
+  addr <- tryCatch(suppressWarnings(request$REMOTE_ADDR),
+                   error = function(e) NULL)
+  if (is.null(addr) || length(addr) != 1 || !nzchar(addr)) return(TRUE)
+  forwarded <- tryCatch(suppressWarnings(request$HTTP_X_FORWARDED_FOR),
+                        error = function(e) NULL)
+  if (!is.null(forwarded) && nzchar(forwarded)) return(FALSE)
+  addr <- sub("^::ffff:", "", tolower(addr))
+  addr %in% c("::1", "localhost") ||
+    grepl("^127(\\.[0-9]{1,3}){3}$", addr)
+}
+
+# Is a server answering at this address, and what does it hold. The
+# check is a plain request for the model list, which is the cheapest
+# thing an Ollama server will answer.
 ollama_status <- function(base_url = "http://localhost:11434") {
+  if (!valid_model_address(base_url)) {
+    return(list(running = FALSE, models = character(0),
+                message = paste("That address is not a web address, so",
+                                "nothing was sent to it. It should look",
+                                "like http://localhost:11434.")))
+  }
   if (!requireNamespace("curl", quietly = TRUE)) {
     return(list(running = FALSE, models = character(0),
                 message = paste("The curl package is not installed, so the",
@@ -164,7 +205,12 @@ ollama_status <- function(base_url = "http://localhost:11434") {
 managed_root <- function() file.path(tessera_dir("data"), "ollama")
 
 managed_binary <- function() {
+  # The first two are where the runtime is unpacked. The last two are
+  # the older flat layout, so a runtime already on disk in that shape is
+  # found rather than downloaded again.
   candidates <- c(
+    file.path(managed_root(), "runtime", "bin", "ollama"),
+    file.path(managed_root(), "runtime", "ollama"),
     file.path(managed_root(), "bin", "ollama"),
     file.path(managed_root(), "ollama")
   )
@@ -197,9 +243,147 @@ runtime_state <- function(base_url = "http://localhost:11434") {
   )
 }
 
+# Where the vendor publishes each release. The checksum list sits beside
+# the archives in the same release, so both always describe the same
+# version.
+RELEASE_BASE <- "https://github.com/ollama/ollama/releases/latest/download/"
+
+# The SHA-256 of a file on disk, or NA when nothing here can compute
+# one. R gained a built-in for this in 4.5. Before that, macOS ships
+# shasum and Linux ships sha256sum, and one of the two is nearly always
+# present.
+file_sha256 <- function(path) {
+  tools_ns <- asNamespace("tools")
+  if (exists("sha256sum", envir = tools_ns, inherits = FALSE)) {
+    return(unname(tolower(get("sha256sum", envir = tools_ns)(path))))
+  }
+  quoted <- shQuote(path)
+  out <- if (nzchar(Sys.which("shasum"))) {
+    tryCatch(system2("shasum", c("-a", "256", quoted), stdout = TRUE,
+                     stderr = FALSE), error = function(e) character(0))
+  } else if (nzchar(Sys.which("sha256sum"))) {
+    tryCatch(system2("sha256sum", quoted, stdout = TRUE, stderr = FALSE),
+             error = function(e) character(0))
+  } else {
+    character(0)
+  }
+  first <- if (length(out) > 0 && !is.na(out[1])) out[1] else ""
+  hash <- tolower(sub("\\s.*$", "", first))
+  if (grepl("^[0-9a-f]{64}$", hash)) hash else NA_character_
+}
+
+# Whether this machine can verify and unpack the archive at all. Both
+# are checked before anything is fetched, so a reader is never sent
+# through a long download only to learn at the end that it cannot be
+# opened.
+can_verify <- function() {
+  exists("sha256sum", envir = asNamespace("tools"), inherits = FALSE) ||
+    nzchar(Sys.which("shasum")) || nzchar(Sys.which("sha256sum"))
+}
+
+can_unpack <- function(packing) {
+  if (!nzchar(Sys.which("tar"))) return(FALSE)
+  if (identical(packing, "zstd")) return(nzchar(Sys.which("zstd")))
+  TRUE
+}
+
+# Reads the checksum the vendor publishes for one asset. The list is a
+# plain sha256sum file, one "hash  ./name" line per asset.
+published_checksum <- function(asset) {
+  text <- tryCatch({
+    resp <- curl::curl_fetch_memory(paste0(RELEASE_BASE, "sha256sum.txt"),
+                                    curl::new_handle(timeout = 30L))
+    if (resp$status_code != 200) stop("status ", resp$status_code)
+    rawToChar(resp$content)
+  }, error = function(e) "")
+  checksum_for(text, asset)
+}
+
+checksum_for <- function(text, asset) {
+  lines <- strsplit(text, "\n", fixed = TRUE)[[1]]
+  for (line in lines) {
+    parts <- strsplit(trimws(line), "[[:space:]]+")[[1]]
+    if (length(parts) == 2 && sub("^\\./", "", parts[2]) == asset &&
+        grepl("^[0-9a-fA-F]{64}$", parts[1])) {
+      return(tolower(parts[1]))
+    }
+  }
+  NA_character_
+}
+
+# The archive size, asked for before the download starts so progress
+# can be reported as a share of the whole. Unknown is an answer too.
+remote_size <- function(url) {
+  size <- tryCatch({
+    resp <- curl::curl_fetch_memory(url, curl::new_handle(
+      nobody = TRUE, followlocation = TRUE, timeout = 30L))
+    headers <- curl::parse_headers_list(resp$headers)
+    length_field <- headers[["content-length"]]
+    if (is.null(length_field)) NA_real_ else as.numeric(length_field[1])
+  }, error = function(e) NA_real_)
+  if (length(size) == 1 && is.finite(size) && size > 0) size else NA_real_
+}
+
+tar_flags <- function(packing) if (identical(packing, "zstd")) "--zstd" else "-z"
+
+# The names inside an archive, read without extracting anything.
+archive_members <- function(archive, packing) {
+  out <- system2("tar", c(tar_flags(packing), "-tf", shQuote(archive)),
+                 stdout = TRUE, stderr = FALSE)
+  status <- attr(out, "status")
+  if (!is.null(status) && status != 0) stop("the archive could not be read")
+  out
+}
+
+# A member name that could land outside the folder it is unpacked into.
+# Absolute paths, parent steps, drive letters, and backslashes are all
+# refused. The vendor archive never contains any of them, so a name of
+# this shape means the file is not the vendor archive.
+unsafe_members <- function(names) {
+  bad <- grepl("^/", names) | grepl("(^|/)\\.\\.(/|$)", names) |
+    grepl("^[A-Za-z]:", names) | grepl("\\\\", names)
+  names[bad]
+}
+
+# After unpacking, every link has to resolve to somewhere inside the
+# folder. The vendor archive carries library links such as
+# libggml.dylib pointing at libggml.1.dylib, which pass; a link that
+# reaches anywhere else does not.
+links_escape <- function(folder) {
+  home <- normalizePath(folder, mustWork = TRUE)
+  # The walk is written out rather than left to list.files, because
+  # list.files descends through a link to a directory, which here would
+  # mean walking whatever the link points at.
+  found <- character(0)
+  pending <- folder
+  while (length(pending) > 0) {
+    here <- pending[1]
+    pending <- pending[-1]
+    entries <- list.files(here, all.files = TRUE, full.names = TRUE,
+                          no.. = TRUE)
+    for (entry in entries) {
+      if (nzchar(Sys.readlink(entry))) {
+        target <- normalizePath(entry, mustWork = FALSE)
+        if (!startsWith(target, paste0(home, .Platform$file.sep))) {
+          found <- c(found, entry)
+        }
+      } else if (dir.exists(entry)) {
+        pending <- c(pending, entry)
+      }
+    }
+  }
+  found
+}
+
 # The managed download. The archive goes into this app's own data
-# directory and is extracted there. Nothing is written outside it, and
+# directory and is unpacked there. Nothing is written outside it, and
 # removing that one directory removes everything this function did.
+#
+# The order of the steps is the point. The published checksum is read
+# first, the archive is checked against it before it is opened, the
+# names inside are checked before anything is unpacked, and the links
+# are checked after. A failure at any step deletes what was written and
+# installs nothing.
 #
 # The caller supplies a reporter so progress can be shown on screen.
 # Returns a list with ok and message, never a condition, because the
@@ -209,58 +393,106 @@ managed_install <- function(report = function(text) invisible(NULL)) {
   if (is.na(platform$asset)) {
     return(list(ok = FALSE, message = paste(
       "A managed runtime is not offered on", platform$label,
-      "because the vendor ships an installer there rather than an",
-      "archive. Use the guided route instead.")))
+      "yet. Use the guided route instead.")))
   }
-  url <- paste0("https://github.com/ollama/ollama/releases/latest/download/",
-                platform$asset)
+  if (!requireNamespace("curl", quietly = TRUE)) {
+    return(list(ok = FALSE, message = paste(
+      "The managed route needs the curl package, which is not installed.",
+      "Run install.packages(\"curl\") in R, or use the guided route.")))
+  }
+  if (!can_verify()) {
+    return(list(ok = FALSE, message = paste(
+      "This machine has no way to compute a SHA-256 checksum, so the",
+      "download could not be verified and was not started. Use the",
+      "guided route instead.")))
+  }
+  if (!can_unpack(platform$packing)) {
+    return(list(ok = FALSE, message = paste(
+      "The runtime for this system is packed with zstd, and the zstd",
+      "program was not found, so the download was not started. Install",
+      "zstd with your package manager, or use the guided route.")))
+  }
+
+  url <- paste0(RELEASE_BASE, platform$asset)
   root <- managed_root()
   dir.create(root, recursive = TRUE, showWarnings = FALSE)
-  archive <- file.path(root, platform$asset)
+  archive <- file.path(root, paste0(platform$asset, ".part"))
+  target <- file.path(root, "runtime")
 
   result <- tryCatch({
+    report("Reading the published checksum.")
+    expected <- published_checksum(platform$asset)
+    if (is.na(expected)) {
+      stop("the published checksum for this download could not be read")
+    }
+    total <- remote_size(url)
+
     # The download is streamed in chunks rather than fetched in one
     # blocking call, so the reader is told how far along it is. Minutes of
     # silence would read as a failure rather than as work.
-    if (requireNamespace("curl", quietly = TRUE)) {
-      connection <- file(archive, open = "wb")
-      on.exit(try(close(connection), silent = TRUE), add = TRUE)
-      seen <- 0
-      last_said <- 0
-      curl::curl_fetch_stream(url, function(chunk) {
-        writeBin(chunk, connection)
-        seen <<- seen + length(chunk)
-        megabytes <- seen / 1024^2
-        # Reporting every chunk would spend more time on messages than
-        # on the download, so it speaks every five megabytes.
-        if (megabytes - last_said >= 5) {
-          last_said <<- megabytes
-          report(sprintf("Downloaded %.0f MB of roughly 500 MB.",
-                         megabytes))
-        }
-      })
-      close(connection)
-    } else {
-      report(paste("Downloading the runtime, roughly 500 MB. This takes",
-                   "a few minutes and cannot report progress without the",
-                   "curl package installed."))
-      utils::download.file(url, archive, mode = "wb", quiet = TRUE)
+    connection <- file(archive, open = "wb")
+    on.exit(try(close(connection), silent = TRUE), add = TRUE)
+    seen <- 0
+    last_said <- 0
+    curl::curl_fetch_stream(url, function(chunk) {
+      writeBin(chunk, connection)
+      seen <<- seen + length(chunk)
+      megabytes <- seen / 1024^2
+      # Reporting every chunk would spend more time on messages than
+      # on the download, so it speaks every five megabytes.
+      if (megabytes - last_said >= 5) {
+        last_said <<- megabytes
+        report(if (is.finite(total)) {
+          sprintf("Downloaded %.0f of %.0f MB.", megabytes, total / 1024^2)
+        } else {
+          sprintf("Downloaded %.0f MB.", megabytes)
+        })
+      }
+    }, handle = curl::new_handle(failonerror = TRUE))
+    close(connection)
+
+    report("Checking the download against the published checksum.")
+    actual <- file_sha256(archive)
+    if (!identical(actual, expected)) {
+      stop("the download does not match the published checksum, so it ",
+           "was deleted unopened")
     }
+
+    bad <- unsafe_members(archive_members(archive, platform$packing))
+    if (length(bad) > 0) {
+      stop("the archive holds paths that point outside its own folder")
+    }
+
     report("Unpacking the download.")
-    utils::untar(archive, exdir = root)
+    unlink(target, recursive = TRUE, force = TRUE)
+    dir.create(target, recursive = TRUE, showWarnings = FALSE)
+    out <- system2("tar", c(tar_flags(platform$packing), "-xf",
+                            shQuote(archive), "-C", shQuote(target)),
+                   stdout = FALSE, stderr = FALSE)
+    if (!identical(as.integer(out), 0L)) stop("the archive did not unpack")
     unlink(archive)
+    if (length(links_escape(target)) > 0) {
+      unlink(target, recursive = TRUE, force = TRUE)
+      stop("the archive holds links that point outside its own folder")
+    }
+
     binary <- managed_binary()
-    if (is.na(binary)) stop("the archive held no ollama binary")
+    if (is.na(binary)) stop("the archive held no ollama program")
     Sys.chmod(binary, "0755")
-    list(ok = TRUE, message = paste("The runtime is installed at", root))
+    list(ok = TRUE, message = paste(
+      "The runtime is installed at", target, "and matched the checksum",
+      "the vendor publishes."))
   }, error = function(e) {
-    # A download cut off partway leaves up to half a gigabyte behind,
-    # in a folder the reader never sees. It is useless without the rest,
-    # so it goes.
+    # Whatever was written stays useless without the rest, and a
+    # download that failed its checksum should not sit on disk at all.
     unlink(archive)
-    list(ok = FALSE, message = paste(
-      "The download did not finish:", conditionMessage(e),
-      "The guided route is always available as a fallback."))
+    if (!dir.exists(file.path(target, "bin")) &&
+        !file.exists(file.path(target, "ollama"))) {
+      unlink(target, recursive = TRUE, force = TRUE)
+    }
+    list(ok = FALSE, message = paste0(
+      "Nothing was installed: ", conditionMessage(e), ". The guided ",
+      "route is always available as a fallback."))
   })
   result
 }
@@ -273,22 +505,31 @@ managed_start <- function(base_url = "http://localhost:11434",
   if (ollama_status(base_url)$running) {
     return(list(ok = TRUE, message = "A server was already running."))
   }
-  binary <- managed_binary()
-  if (is.na(binary)) binary <- system_binary()
+  managed <- managed_binary()
+  binary <- if (is.na(managed)) system_binary() else managed
   if (is.na(binary)) {
     return(list(ok = FALSE, message = paste(
       "No runtime is installed yet, so there is nothing to start.")))
   }
+  # A managed server keeps its models inside this app's folder rather
+  # than in the home directory, so removing the runtime from the setup
+  # screen really does remove everything it downloaded. A system install
+  # keeps its own store and is left to it.
+  env <- if (is.na(managed)) {
+    character(0)
+  } else {
+    paste0("OLLAMA_MODELS=", shQuote(file.path(managed_root(), "models")))
+  }
   tryCatch({
     report("Starting the server.")
-    system2(binary, "serve", wait = FALSE,
+    system2(binary, "serve", wait = FALSE, env = env,
             stdout = file.path(tessera_dir("data"), "ollama-serve.log"),
             stderr = file.path(tessera_dir("data"), "ollama-serve.log"))
     # A first start takes longer than a later one, because the runtime
-    # sets up its own store before it binds a port. Six seconds was not
-    # enough and reported failure on a server that was simply still
-    # getting ready. Thirty is, and the wait says what it is doing
-    # rather than going quiet.
+    # sets up its own store before it binds a port. A short wait would
+    # report failure on a server that is simply still getting ready, so
+    # the wait runs to thirty seconds and says what it is doing rather
+    # than going quiet.
     for (i in 1:30) {
       Sys.sleep(1)
       if (ollama_status(base_url)$running) {

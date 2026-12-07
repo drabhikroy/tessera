@@ -75,6 +75,9 @@ const PAIRS = [
   { fg: "--muted", bg: "--bg", minimum: TEXT_MINIMUM },
   { fg: "--muted", bg: "--surface", minimum: TEXT_MINIMUM },
   { fg: "--accent", bg: "--surface", minimum: TEXT_MINIMUM },
+  /* A primary button is the page color written on the accent, so the
+     pair is measured the other way round too. */
+  { fg: "--bg", bg: "--accent", minimum: TEXT_MINIMUM },
   /* --line borders three different grounds: panels and buttons paint
      --surface, model cards paint --raised, and inline code paints --bg,
      so all three are measured. */

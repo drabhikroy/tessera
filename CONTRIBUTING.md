@@ -1,8 +1,8 @@
 # Contributing to Tessera
 
-Thank you for considering a contribution. This is a noncommercial open source
-project under the PolyForm Noncommercial License 1.0.0, and contributions are
-accepted under those same terms.
+Thank you for considering a contribution. This is a noncommercial project whose
+source is published under the PolyForm Noncommercial License 1.0.0, and
+contributions are accepted under those same terms.
 
 ## Before you start
 
@@ -17,8 +17,9 @@ shiny::runApp("tessera")
 ```
 
 Requires R 4.1 or later, for the native pipe, with shiny, bslib, igraph,
-tidygraph, ggraph, ggplot2, dplyr, tidyr, purrr, tibble, readr, and jsonlite.
-The curl package is needed only for the optional local model connection.
+tidygraph, ggraph, ggplot2, dplyr, tidyr, purrr, tibble, readr, jsonlite, and
+cluster. The curl package is needed only for the optional local model
+connection, and svglite gives the best SVG figures.
 
 ## Running the tests
 
@@ -64,7 +65,8 @@ runs them on every push. Together they cover:
   rather than by trusting the library.
 - **Research tier.** Every registered community algorithm returns a partition
   and a finite modularity, the global diagnostics report their nine measures,
-  and the exported script is runnable igraph code.
+  and both exported scripts run with every algorithm and reproduce every
+  view of the map person by person.
 - **Prose.** The generated reading is checked for structure and for numbers
   that match the metrics behind them, so a sentence can never claim more than
   the data supports.
@@ -74,6 +76,15 @@ runs them on every push. Together they cover:
   comment density.
 - **DOM.** The real map renderer under jsdom, including the glyph system,
   node dragging with its ties, the spotlight, and full screen behavior.
+- **Files and people.** Matrices, tab separated files, GraphML, GML, and
+  Pajek read correctly, a GraphML file that declares entities is refused, and
+  brokerage roles match counts made by hand on a three person network.
+- **Departures and positions.** Removal strands the right people, the
+  fragmentation figure matches its definition, the core is found where it was
+  built, and people with identical ties share a position.
+- **Downloads and inputs.** A runtime download that misses its checksum, holds
+  unsafe names, or holds a link out of its folder installs nothing; addresses,
+  preferences, session files, and exported cells are checked for shape.
 - **Live boot.** The app starts and serves its page.
 
 Before tagging a release, check that the release notes are ready:
@@ -114,10 +125,10 @@ result looks exactly like a dead control, and it will not reproduce in any test
 that fetches fresh. Asset URLs therefore carry a version stamp, the app warns
 on screen when it detects a stale stylesheet, and these suites check both.
 
-The same lesson applies to layout. Full screen was reimplemented twice through
-the stylesheet before the cause was understood: a fixed position element is
-only positioned against the viewport when no ancestor creates a containing
-block, and the map sits several framework containers deep. Anything that must
+The same care applies to layout. A fixed position element is only positioned
+against the viewport when no ancestor creates a containing block, and the map
+sits several framework containers deep, so full screen cannot be done through
+the stylesheet alone. Anything that must
 escape the page layout should call the browser primitive rather than trusting
 the cascade, and should carry its own inline positioning as a fallback.
 
@@ -139,6 +150,24 @@ between groups is betweenness, quick reach is harmonic closeness, and well
 connected circle is eigenvector centrality. A general reader should never meet
 the word centrality.
 
+## Adding a file format
+
+Readers for tie files live in `R/formats.R`. `read_ties_upload()` routes by the
+original file name's extension, since Shiny stores an upload under a temporary
+name, and every route returns a list with `ok`, `edges`, an optional `people`
+table, and a `message`, never a condition. A new route also needs its extension
+in `UPLOAD_ACCEPT` and a test in `tests/run_tests.R` with a small file of the
+kind the other program writes. Anything XML based must refuse entity
+declarations before parsing, as GraphML does.
+
+## Adding a grouping
+
+Everything that can color the map, from the groups in the ties to a people file
+column, is turned into one shape by `grouping_for()` in `app.R`: codes in the
+network's order, a label per code, and which people have a recorded value. A
+new grouping that returns that shape works with the map, the key, the figure,
+and the Statistics tab without further wiring.
+
 ## Adding to the map
 
 The map is hand written SVG in `www/graph.js` rather than a charting library,
@@ -153,7 +182,11 @@ behavior. Two rules keep it honest:
 
 If you add an interaction, add a DOM test that asserts the state actually
 changed. An assertion that a value merely exists will pass while the feature
-is broken, which is how a drag that never moved its ties survived a release.
+is broken, for example a drag that never moves its ties.
+
+Anything that changes what the map shows without changing the network, such as
+the coloring or a what if, travels as its own message and is applied as classes
+on the drawing, so positions, zoom, and selection survive it.
 
 ## Style
 
@@ -162,7 +195,7 @@ The codebase follows a few conventions that the sweeps enforce:
 - No em dashes or en dashes anywhere, including comments.
 - No contractions in code, comments, or interface text.
 - Comments explain why a choice was made, not what the next line does.
-- Comment density between ten and twenty five percent.
+- Comments making up at least fifteen percent of the lines in a source file.
 - Plain declarative prose in anything a reader will see.
 
 ## Accessibility

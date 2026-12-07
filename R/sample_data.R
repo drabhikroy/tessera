@@ -88,6 +88,37 @@ sample_org_network <- function() {
     mutate(weight = sample(1:4, n(), replace = TRUE))
 }
 
+# What the samples know about their people. The product studio was
+# built from teams, and a second property, where each person works, cuts
+# across them, so the map can be colored two ways that disagree. The two
+# directed samples share a cast with three levels of seniority, which is
+# what gives their brokerage roles a direction worth reading.
+sample_people <- function(dataset) {
+  if (identical(dataset, "org")) {
+    teams <- c(rep("Design", 10), rep("Engineering", 14), rep("Sales", 10),
+               rep("Support", 10), rep("Operations", 8),
+               rep("Leadership", 4))
+    people <- data.frame(name = c(first_names[1:56], "Noor", "Wren"),
+                         team = c(teams, "Contractor", "Contractor"),
+                         stringsAsFactors = FALSE)
+    # Site is assigned by position rather than at random, so every team
+    # has people in at least two places and the sample stays the same on
+    # every launch without touching the random state.
+    people$site <- c("Studio", "Studio", "Remote")[(seq_len(58) %% 3) + 1]
+    people$site[57:58] <- "Remote"
+    return(people)
+  }
+  if (dataset %in% c("advice", "message")) {
+    return(data.frame(
+      name = c("Rosa", "Idris", "Meera", "Tomas", "Yara", "Owen", "Bess",
+               "Kian", "Lucia", "Petra", "Sven", "Aditi", "Marco",
+               "Freya", "Noor", "Emil", "Talia", "Jonas", "Rhea"),
+      level = c(rep("Senior", 3), rep("Lead", 4), rep("Staff", 12)),
+      stringsAsFactors = FALSE))
+  }
+  NULL
+}
+
 # A customer referral network: forty customers where a few early adopters
 # brought in most of the rest. Hub heavy by construction, so degree and
 # betweenness tell different stories than the org network does.
@@ -121,12 +152,8 @@ sample_referral_network <- function() {
     mutate(weight = 1)
 }
 
-# Optional local language model hook. The app never needs this to work: the
-# built in interpretation covers everything. When a local Ollama server is
-# running, this asks it to restate the computed summary in its own words,
-# with the numbers passed in so the model cannot invent new ones.
-# Two directed samples, added so the dyad and triad census has something
-# to work on. Both are the same size and shape family as the undirected
+# Two directed samples, so the dyad and triad census has something to
+# work on. Both are the same size and shape family as the undirected
 # samples, and they differ from each other in exactly the way the census
 # measures, which is the point of having two.
 #
@@ -265,8 +292,18 @@ model_modes <- function() {
   )
 }
 
+# Optional local language model hook. The app never needs this to work: the
+# built in interpretation covers everything. When a local Ollama server is
+# running, this asks it to restate the computed summary in its own words,
+# with the numbers passed in so the model cannot invent new ones.
 rewrite_with_local_model <- function(paragraphs, base_url, model,
                                      mode = "plain") {
+  if (!valid_model_address(base_url)) {
+    return(list(ok = FALSE, message = paste(
+      "The model address in Settings is not a web address, so nothing",
+      "was sent. It should look like http://localhost:11434.")))
+  }
+  base_url <- sub("/+$", "", base_url)
   if (!requireNamespace("curl", quietly = TRUE)) {
     return(list(ok = FALSE,
                 message = "The curl package is not installed, so the local model connection is unavailable."))

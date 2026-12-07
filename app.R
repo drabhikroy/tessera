@@ -27,6 +27,7 @@ source("R/sample_data.R")
 source("R/narrative.R")
 source("R/figure.R")
 source("R/guide.R")
+source("R/show_me.R")
 source("R/overview.R")
 source("R/research_metrics.R")
 source("R/runtime.R")
@@ -35,6 +36,12 @@ source("R/help.R")
 source("R/statistics.R")
 source("R/tables.R")
 source("R/appearance.R")
+source("R/formats.R")
+source("R/attributes.R")
+source("R/scenarios.R")
+source("R/positions.R")
+source("R/script_export.R")
+source("R/layouts.R")
 
 # Build a cache busting suffix from the version and the file's own
 # modification time, so an edit during development is picked up without
@@ -67,10 +74,18 @@ size_choices <- c(
 
 sort_choices <- c(size_choices, "Name" = "label")
 
+# Where a network can come from. A resumed session is added to the menu
+# when one is opened, since a menu value that is not among its choices
+# leaves the menu blank and loads nothing.
+DATASET_CHOICES <- c("Your own data" = "upload",
+                     "Product studio (sample)" = "org",
+                     "Customer referrals (sample)" = "referral",
+                     "Advice seeking, directed (sample)" = "advice",
+                     "Messaging, directed (sample)" = "message")
+
 # The title a downloaded figure carries. One function rather than a
-# switch at each download, since two copies of the same list drift: the
-# two directed samples were named in one of them and not the other, so
-# the same network came out titled differently depending on which
+# switch at each download, since two copies of the same list drift
+# apart, and the same network should carry the same title whichever
 # control produced the file.
 dataset_title <- function(dataset) {
   if (is.null(dataset) || length(dataset) != 1) return("Your network")
@@ -144,8 +159,13 @@ legend_shape_svg <- function(shape) {
 
 # Legend chips are tiny inline SVGs so the key matches the map exactly in
 # every palette. Each chip is a button: choosing one lights that group.
-legend_chip <- function(group, size) {
+legend_chip <- function(group, size, label = NULL) {
   gl <- glyph_for(group)
+  name <- if (is.null(label)) {
+    paste("Group", group)
+  } else {
+    as.character(htmltools::htmlEscape(label))
+  }
   shape <- legend_shape_svg(gl$shape)
   pip <- if (gl$variant == 2) {
     '<circle cx="10" cy="10" r="3" class="pip"></circle>'
@@ -153,12 +173,12 @@ legend_chip <- function(group, size) {
   sprintf(paste0(
     '<button type="button" class="legend-item" ',
     'onclick="Shiny.setInputValue(\'legend_group\', %d, {priority: \'event\'})" ',
-    'aria-label="Light only group %d, %d people">',
+    'aria-label="Light only %s, %d people">',
     '<svg width="20" height="20" class="node color-%d var-%d">%s%s</svg>',
-    'Group %d <span class="legend-count">%d</span></button>'),
-    group, group, size, gl$color, gl$variant,
+    '%s <span class="legend-count">%d</span></button>'),
+    group, name, size, gl$color, gl$variant,
     sub("<(polygon|circle)", '<\\1 class="mark"', shape), pip,
-    group, size)
+    name, size)
 }
 
 # The shared brand mark, reused in the navbar title.
@@ -183,16 +203,19 @@ general_tab <- nav_panel(
         div(class = "control",
           tags$label(`for` = "dataset", "Source"),
           selectInput("dataset", NULL, width = "230px", selectize = FALSE,
-            choices = c("Your own data" = "upload",
-                        "Product studio (sample)" = "org",
-                        "Customer referrals (sample)" = "referral",
-                        "Advice seeking, directed (sample)" = "advice",
-                        "Messaging, directed (sample)" = "message"))
+            choices = DATASET_CHOICES)
         ),
         conditionalPanel("input.dataset == 'upload'",
           div(class = "control",
-            tags$label(`for` = "edges_file", "Tie list (CSV)"),
+            tags$label(`for` = "edges_file", "Ties"),
             uiOutput("file_input_ui")
+          )
+        ),
+        conditionalPanel(
+          "input.dataset == 'upload' || input.dataset == 'resumed'",
+          div(class = "control",
+            tags$label(`for` = "people_file", "People (optional)"),
+            uiOutput("people_input_ui")
           )
         ),
         div(class = "control",
@@ -227,7 +250,15 @@ general_tab <- nav_panel(
       div(id = "map-host"),
       uiOutput("empty_state")
     ),
-    div(class = "reading-panel", uiOutput("reading"))
+    # The cards change with every click on the map, so they are the only
+    # part rebuilt. The route finder, the model controls, and the caveat
+    # sit below them and are built once per network. Rebuilt inside the
+    # cards, they would start empty on every click and fill a moment
+    # later, so the panel would shrink and grow back, a visible blink.
+    div(class = "reading-panel",
+      uiOutput("reading"),
+      uiOutput("route_ui"),
+      uiOutput("panel_foot"))
   ),
   uiOutput("people_section")
 )
@@ -280,6 +311,7 @@ statistics_tab <- nav_panel(
         tags$label(`for` = "stat_reps", "Random networks"),
         selectInput("stat_reps", NULL, selectize = FALSE, width = "180px",
           choices = STAT_REPS, selected = 500)),
+      uiOutput("stat_grouping_ui"),
       div(class = "control",
         tags$label("Run"),
         actionButton("run_stats", "Run the tests", class = "btn btn-primary"))
@@ -310,6 +342,8 @@ ui <- page_navbar(
     tags$script(src = asset_url("graph.js")),
     tags$script(src = asset_url("tables.js")),
     tags$script(src = asset_url("theme.js")),
+    show_me_script(),
+    tags$script(src = asset_url("guide.js")),
     tags$meta(name = "viewport",
               content = "width=device-width, initial-scale=1")
   ),
@@ -345,30 +379,10 @@ server <- function(input, output, session) {
     if (!isTRUE(input$tour_seen)) show_tour()
   }, once = TRUE)
 
+  # The whole walkthrough is sent once; stepping through it happens in
+  # the browser (see tour_dialog() in R/guide.R).
   show_tour <- function() {
-    slides <- tour_slides()
-    i <- tour_step()
-    s <- slides[[i]]
-    dots <- paste(vapply(seq_along(slides), function(j) {
-      sprintf('<span class="tour-dot%s"></span>',
-              if (j == i) " on" else "")
-    }, ""), collapse = "")
-    showModal(modalDialog(
-      class = "tour-modal",
-      HTML(s$art),
-      tags$h2(class = "tour-title", s$title),
-      tags$p(class = "tour-text", s$text),
-      HTML(paste0('<div class="tour-dots">', dots, "</div>")),
-      footer = tagList(
-        if (i > 1) actionButton("tour_back", "Back", class = "btn"),
-        if (i < length(slides))
-          actionButton("tour_next", "Next", class = "btn btn-primary")
-        else
-          actionButton("tour_done", "Start", class = "btn btn-primary"),
-        modalButton("Skip")
-      ),
-      easyClose = TRUE, size = "m"
-    ))
+    showModal(tour_dialog(tour_slides(), tour_step()))
   }
   observeEvent(input$open_tour, { tour_step(1); show_tour() })
 
@@ -381,30 +395,221 @@ server <- function(input, output, session) {
     nav_select("main_nav", "Explore", session = session)
   }
   observeEvent(input$ov_open_sample, open_sample())
+  # The other way in: straight to the place a file is chosen.
+  observeEvent(input$ov_open_upload, {
+    updateSelectInput(session, "dataset", selected = "upload")
+    nav_select("main_nav", "Explore", session = session)
+  })
   observeEvent(input$ov_open_tour, { tour_step(1); show_tour() })
-  observeEvent(input$tour_back, { tour_step(tour_step() - 1); show_tour() })
-  observeEvent(input$tour_next, { tour_step(tour_step() + 1); show_tour() })
   observeEvent(input$tour_done, {
     session$sendCustomMessage("tour-seen", TRUE)
     removeModal()
   })
 
-  # Uploads fail politely. The reader learns what the file needs, not
-  # what the parser choked on.
   # An upload is parsed here and nowhere else, so there is one place
-  # where a bad file is turned into a sentence a person can act on.
-  uploaded <- reactive({
+  # where a bad file is turned into a sentence a person can act on: what
+  # the file needs, not what the parser choked on.
+  upload_result <- reactive({
     req(input$edges_file)
-    out <- try(read_csv(input$edges_file$datapath, show_col_types = FALSE,
-                        progress = FALSE), silent = TRUE)
-    if (inherits(out, "try-error") || ncol(out) < 2) {
-      showNotification(
-        "That file could not be read. It needs at least two columns: who the tie is from and who it is to.",
-        type = "error", duration = 8)
+    res <- read_ties_upload(input$edges_file$datapath, input$edges_file$name)
+    if (!isTRUE(res$ok)) {
+      showNotification(res$message, type = "error", duration = 8)
       return(NULL)
     }
-    out
+    if (!is.null(res$message)) {
+      showNotification(res$message, type = "message", duration = 5)
+    }
+    res
   })
+  uploaded <- reactive({
+    res <- upload_result()
+    if (is.null(res)) NULL else res$edges
+  })
+
+  # The people table, from wherever this network's people are described.
+  # A people file the reader chose wins. Otherwise a network file that
+  # carried its own people, a resumed session, or a sample supplies one,
+  # and a plain tie list supplies none.
+  people_upload <- reactive({
+    req(input$people_file)
+    res <- read_people_upload(input$people_file$datapath,
+                              input$people_file$name)
+    if (!isTRUE(res$ok)) {
+      showNotification(res$message, type = "error", duration = 8)
+      return(NULL)
+    }
+    res$people
+  })
+  resumed_people <- reactiveVal(NULL)
+  people_table <- reactive({
+    dataset <- input$dataset
+    if (is.null(dataset) || length(dataset) != 1) return(NULL)
+    if (dataset %in% c("upload", "resumed") && !is.null(input$people_file)) {
+      chosen <- people_upload()
+      if (!is.null(chosen)) return(chosen)
+    }
+    if (identical(dataset, "upload")) {
+      if (is.null(input$edges_file)) return(NULL)
+      res <- upload_result()
+      return(if (is.null(res)) NULL else clean_people(res$people))
+    }
+    if (identical(dataset, "resumed")) return(resumed_people())
+    clean_people(sample_people(dataset))
+  })
+
+  # The properties that can group this network's people.
+  attribute_choices <- reactive({
+    b <- bundle()
+    p <- people_table()
+    if (is.null(b) || is.null(p)) return(character(0))
+    usable_attributes(p, b$metrics$names)
+  })
+
+  # A people file whose names do not match the ties is the most likely
+  # mistake with it, and an invisible one, so the match is reported once
+  # each time a file is chosen.
+  observeEvent(list(input$people_file, bundle()), {
+    if (is.null(input$people_file)) return(NULL)
+    b <- bundle(); p <- people_upload()
+    if (is.null(b) || is.null(p)) return(NULL)
+    cover <- people_coverage(p, b$metrics$names)
+    if (cover$matched == 0) {
+      showNotification(paste(
+        "None of the names in the people file match the names in the",
+        "ties. The first column of the people file should hold the same",
+        "names the tie list uses."), type = "error", duration = 10)
+    } else if (length(attribute_choices()) == 0) {
+      showNotification(paste(
+        "The people file matched", cover$matched, "of", cover$total,
+        "people, but none of its columns has between two and",
+        ATTRIBUTE_LEVEL_CAP - 1, "values, so none can group the map."),
+        type = "warning", duration = 10)
+    } else if (cover$matched < cover$total) {
+      showNotification(paste(
+        "The people file describes", cover$matched, "of", cover$total,
+        "people. The rest are shown as Not recorded."),
+        type = "message", duration = 8)
+    }
+  }, ignoreInit = TRUE)
+
+  # Where people sit, computed once per network and only when something
+  # asks for it, since both compare every pair of people.
+  core_now <- reactive({
+    b <- bundle(); req(b)
+    core_periphery(b$metrics)
+  })
+  positions_now <- reactive({
+    b <- bundle(); req(b)
+    equivalence_positions(b$metrics)
+  })
+
+  # Every grouping the map can be colored by, as menu choices. The two
+  # structural ones are always offered, because every network has a
+  # core of some kind and a set of positions, while the people file's
+  # columns appear only when a file supplies them. The
+  # people file's properties are keyed with a prefix so a column that
+  # happens to be called "core" cannot collide with the built in ones.
+  grouping_choices <- reactive({
+    attrs <- attribute_choices()
+    c("Groups in the ties" = "detected",
+      "Core and periphery" = "core",
+      "Positions" = "positions",
+      stats::setNames(paste0("attr:", attrs), attrs))
+  })
+
+  # One shape for every grouping, so the map, the key, the figure, and
+  # the statistics can take any of them without knowing which it is.
+  # Turns a menu key into a grouping of the network's people: codes in
+  # the order the network lists them, a label per code, and which people
+  # have a recorded value. NULL means the groups found in the ties.
+  grouping_for <- function(key) {
+    b <- bundle()
+    if (is.null(b) || is.null(key) || identical(key, "detected")) return(NULL)
+    n <- length(b$metrics$names)
+    if (identical(key, "core")) {
+      cp <- core_now()
+      if (is.null(cp)) return(NULL)
+      return(list(codes = ifelse(cp$in_core, 1L, 2L),
+                  labels = c("Core", "Periphery"),
+                  property = "core and periphery", recorded = rep(TRUE, n)))
+    }
+    if (identical(key, "positions")) {
+      pos <- positions_now()
+      if (is.null(pos)) return(NULL)
+      return(list(codes = pos$codes, labels = pos$labels,
+                  property = "position", recorded = rep(TRUE, n)))
+    }
+    prop <- sub("^attr:", "", key)
+    if (!startsWith(key, "attr:") || !prop %in% attribute_choices()) {
+      return(NULL)
+    }
+    attribute_codes(people_table(), b$metrics$names, prop)
+  }
+
+  # The grouping the map is colored by.
+  display_grouping <- reactive(grouping_for(input$color_by))
+
+  # The property the reading panel speaks about, when the map is colored
+  # by one from the people file.
+  attribute_now <- reactive({
+    key <- input$color_by
+    if (is.null(key) || !startsWith(key, "attr:")) return(NULL)
+    grouping <- display_grouping()
+    b <- bundle()
+    if (is.null(grouping) || is.null(b)) return(NULL)
+    attribute_analysis(b$metrics, grouping)
+  })
+
+  # Who the reader has taken out of the network to see what happens. A
+  # new network starts with everyone in it. The set holds names rather
+  # than positions, so it means the same people however the network is
+  # filtered or reordered, and a session file can carry it.
+  removed_set <- reactiveVal(character(0))
+  observeEvent(input$dataset, removed_set(character(0)), ignoreInit = TRUE)
+  # The network is recomputed when the strength filter moves or a file
+  # finishes loading, and the same people are still there, so only names
+  # that have left the network are dropped from the set.
+  observeEvent(bundle(), {
+    b <- bundle()
+    if (is.null(b)) return(NULL)
+    keep <- intersect(removed_set(), b$metrics$names)
+    if (!identical(keep, removed_set())) removed_set(keep)
+  }, ignoreInit = TRUE)
+  removal_now <- reactive({
+    b <- bundle()
+    gone <- removed_set()
+    if (is.null(b) || length(gone) == 0) return(NULL)
+    removal_effect(b$metrics, gone)
+  })
+  observeEvent(input$what_if_add, {
+    b <- bundle(); idx <- selected_index()
+    if (is.null(b) || is.null(idx)) return(NULL)
+    removed_set(union(removed_set(), b$metrics$names[idx]))
+    session$sendCustomMessage("clear-selection", list())
+  })
+  observeEvent(input$what_if_clear, removed_set(character(0)))
+  # The name arrives from the page, so only a name already in the set
+  # is acted on, and anything else leaves the set as it was.
+  observeEvent(input$what_if_back, {
+    who <- input$what_if_back
+    if (is.character(who) && length(who) == 1) {
+      removed_set(setdiff(removed_set(), who))
+    }
+  })
+
+  # The map shows who is gone and who is stranded as classes on the
+  # drawing, so the positions never move while a reader tries people.
+  observe({
+    b <- bundle()
+    if (is.null(b)) return(NULL)
+    eff <- removal_now()
+    ids <- function(names) as.list(match(names, b$metrics$names))
+    session$sendCustomMessage("what-if", if (is.null(eff)) {
+      list(removed = list(), stranded = list())
+    } else {
+      list(removed = ids(eff$removed), stranded = ids(eff$stranded))
+    })
+  }, priority = -2)
 
   # The chosen network before any filtering. Kept separate from edges()
   # below so the strength filter can be adjusted without the sample data
@@ -476,9 +681,23 @@ server <- function(input, output, session) {
     # shown as a message instead.
     built <- tryCatch({
       metrics <- compute_metrics(g)
-      layout  <- compute_layout(metrics$graph)
+      # Every layout that suits this network, with the recommendation
+      # worked out (see R/layouts.R). The map opens in the layout the
+      # reader last chose if it suits this network too, and in the
+      # recommendation otherwise. The choice is read without depending
+      # on it, so changing layout moves people rather than rebuilding
+      # everything computed here.
+      layouts <- with_progress_note(metrics$n > 150, "Choosing a layout", {
+        layout_library(metrics)
+      })
+      layout  <- layout_coords(layouts, isolate(input$layout_choice) %||% "auto")
       payload <- graph_payload(metrics, layout)
-      list(metrics = metrics, payload = payload,
+      # Every layout already finished travels with the graph, so the
+      # browser can switch among them on its own, in the time it takes
+      # to move the people, without asking the server.
+      payload$layouts <- layouts_wire(layouts)
+      payload$meta$layouts <- layouts_meta(layouts)
+      list(metrics = metrics, payload = payload, layouts = layouts,
            groups = payload$nodes$group)
     }, error = function(e) {
       showNotification(paste(
@@ -490,6 +709,65 @@ server <- function(input, output, session) {
     })
     built
   })
+
+  # The layout on screen. A comparison run from the Research tab changes
+  # the library in place, which Shiny cannot see, so it bumps this count
+  # to make everything that reads the layout read it again.
+  layout_version <- reactiveVal(0)
+  current_layout <- reactive({
+    b <- bundle()
+    if (is.null(b)) return(NULL)
+    layout_version()
+    resolve_layout(b$layouts, input$layout_choice %||% "auto")
+  })
+
+  # The payload with the coordinates of the layout on screen, for
+  # everything that draws the map outside the browser: the figure and
+  # the archive. The browser itself moves people with its own message.
+  shown_payload <- reactive({
+    b <- bundle()
+    if (is.null(b)) return(NULL)
+    key <- current_layout()
+    xy <- layout_coords(b$layouts, key)
+    p <- b$payload
+    p$nodes$x <- xy$x
+    p$nodes$y <- xy$y
+    p
+  })
+
+  # A change of layout moves every person to their new place, keeping
+  # the selection, the zoom, the coloring, and anyone taken out. It
+  # runs after the graph is sent, so on a new network it carries the
+  # positions the graph already has and nothing moves.
+  observe({
+    p <- shown_payload()
+    if (is.null(p)) return(NULL)
+    session$sendCustomMessage("layout-positions",
+      list(x = round(p$nodes$x, 5), y = round(p$nodes$y, 5)))
+  }, priority = -3)
+
+  # Layouts not finished when the network loaded are finished now, one
+  # at a time, each sent to the browser as soon as it is ready, so within
+  # a moment of the map appearing every layout switches instantly. Each
+  # one runs in its own short step with the session free in between, so
+  # a reader's clicks are answered while the rest are still being made.
+  # A new network stops the work for the old one, which it recognizes by
+  # the library no longer being the one on screen.
+  observeEvent(bundle(), {
+    b <- bundle()
+    if (is.null(b)) return(NULL)
+    lib <- b$layouts
+    warm_next <- function() {
+      if (!identical(isolate(bundle())$layouts, lib)) return(invisible())
+      pending <- setdiff(lib$keys, names(lib$coords))
+      if (length(pending) == 0) return(invisible())
+      layout_coords(lib, pending[1])
+      session$sendCustomMessage("layout-cache",
+        list(layouts = layouts_wire(lib), meta = layouts_meta(lib)))
+      later::later(warm_next, 0.02)
+    }
+    later::later(warm_next, 0.25)
+  }, priority = -10)
 
   # The browser gets the whole graph once per dataset, converted to row
   # records at the door (see payload_wire). Cosmetic switches ride their
@@ -562,8 +840,14 @@ server <- function(input, output, session) {
   # remembers having chosen.
   output$file_input_ui <- renderUI({
     file_input_seed()
-    fileInput("edges_file", NULL, accept = ".csv", width = "260px",
+    fileInput("edges_file", NULL, accept = UPLOAD_ACCEPT, width = "220px",
               buttonLabel = "Browse", placeholder = "No file yet")
+  })
+  output$people_input_ui <- renderUI({
+    file_input_seed()
+    fileInput("people_file", NULL, accept = paste0(".", TABLE_EXTENSIONS),
+              width = "200px", buttonLabel = "Browse",
+              placeholder = "Team, site, role")
   })
 
   # Reset returns the app to the state it opens in. The dataset goes
@@ -608,10 +892,56 @@ server <- function(input, output, session) {
                       choices = c("None" = "none",
                                   "Only routes (bridges)" = "bridges",
                                   "Ties between groups" = "crossing"))),
+        uiOutput("color_by_ui"),
+        uiOutput("layout_ui"),
         uiOutput("weight_filter_ui")
       )
     )
   })
+
+  # Rendered on its own so that loading a people file adds the control
+  # without rebuilding the row and resetting the choices beside it.
+  output$color_by_ui <- renderUI({
+    choices <- grouping_choices()
+    keep <- isolate(input$color_by) %||% isolate(restored_color())
+    div(class = "control",
+      tags$label(`for` = "color_by", "Color by"),
+      selectInput("color_by", NULL, selectize = FALSE, width = "190px",
+                  choices = choices,
+                  selected = if (isTRUE(keep %in% choices)) keep else "detected"))
+  })
+
+  # The layout menu, rendered on its own like the coloring so a change
+  # elsewhere in the row does not reset it. Only layouts that suit this
+  # network are listed, and the first entry names the recommendation.
+  # The reason for it is the menu's tooltip and is set out in full on
+  # the Research tab.
+  output$layout_ui <- renderUI({
+    b <- bundle()
+    if (is.null(b)) return(NULL)
+    layout_version()
+    choices <- layout_menu(b$layouts)
+    keep <- isolate(input$layout_choice) %||% isolate(restored_layout()) %||% "auto"
+    div(class = "control", title = b$layouts$reason,
+      tags$label(`for` = "layout_choice", "Layout"),
+      selectInput("layout_choice", NULL, selectize = FALSE, width = "250px",
+                  choices = choices,
+                  selected = if (isTRUE(keep %in% choices)) keep else "auto"))
+  })
+
+  # The coloring travels as its own message, after the graph, so a
+  # change of coloring keeps the positions, the zoom, and the selection.
+  observe({
+    b <- bundle()
+    if (is.null(b)) return(NULL)
+    grouping <- display_grouping()
+    session$sendCustomMessage("color-by", if (is.null(grouping)) {
+      list(property = NULL)
+    } else {
+      list(property = grouping$property, groups = grouping$codes,
+           labels = grouping$labels)
+    })
+  }, priority = -1)
 
   output$weight_filter_ui <- renderUI({
     ed <- edges_raw()
@@ -629,10 +959,18 @@ server <- function(input, output, session) {
   output$legend <- renderUI({
     b <- bundle()
     if (is.null(b)) return(NULL)
-    counts <- table(b$groups)
-    chips <- paste(vapply(as.integer(names(counts)), function(gp) {
-      legend_chip(gp, as.integer(counts[as.character(gp)]))
-    }, ""), collapse = "")
+    grouping <- display_grouping()
+    chips <- if (is.null(grouping)) {
+      counts <- table(b$groups)
+      paste(vapply(as.integer(names(counts)), function(gp) {
+        legend_chip(gp, as.integer(counts[as.character(gp)]))
+      }, ""), collapse = "")
+    } else {
+      counts <- tabulate(grouping$codes, nbins = length(grouping$labels))
+      paste(vapply(seq_along(grouping$labels), function(gp) {
+        legend_chip(gp, counts[gp], grouping$labels[gp])
+      }, ""), collapse = "")
+    }
     extra <- paste0(
       '<span class="legend-item static"><svg width="20" height="20">',
       '<circle cx="10" cy="10" r="5" class="mark" fill="none" stroke="currentColor"></circle>',
@@ -676,9 +1014,6 @@ server <- function(input, output, session) {
     updateSelectInput(session, "dataset", selected = "referral")
   })
 
-  # The reading panel. Cards for the whole network, one card plus
-  # controls for a chosen person. Person names inside cards are buttons
-  # that select that person on the map.
   # The route finder. Tracing a path between two people by eye is
   # guesswork on any map with more than a dozen people on it, and it is
   # the question people ask of a network picture more than any other.
@@ -805,6 +1140,9 @@ server <- function(input, output, session) {
         tags$h3(card$title), stats, prose, chips)
   }
 
+  # The reading panel. Cards for the whole network, one card plus
+  # controls for a chosen person. Person names inside cards are buttons
+  # that select that person on the map.
   output$reading <- renderUI({
     b <- bundle()
     if (is.null(b)) {
@@ -817,18 +1155,99 @@ server <- function(input, output, session) {
     idx <- selected_index()
     if (is.null(idx)) {
       cards <- describe_cards(b$metrics, b$groups)
+      key <- input$color_by
+      if (identical(key, "core")) {
+        cp <- core_now()
+        if (!is.null(cp)) {
+          cards <- append(cards, list(core = list(
+            id = "core", title = "Core and periphery",
+            stats = list(
+              list(label = "In the core", value = as.character(length(cp$core))),
+              list(label = "Fit", value = sprintf("%.2f", cp$fit))),
+            prose = describe_core(cp), people = utils::head(cp$core, 6))),
+            after = 2)
+        }
+      }
+      if (identical(key, "positions")) {
+        pos <- positions_now()
+        if (!is.null(pos)) {
+          cards <- append(cards, list(positions = list(
+            id = "positions", title = "Positions",
+            stats = list(
+              list(label = "Positions", value = as.character(pos$k)),
+              list(label = "Separation", value = sprintf("%.2f", pos$silhouette))),
+            prose = paste(describe_positions(pos), paste(
+              "People in one position need not know each other. They",
+              "share a position because they are tied to the same",
+              "others, which is how roles show up in a network.")),
+            people = character(0))), after = 2)
+        }
+      }
+      eff <- removal_now()
+      if (!is.null(eff)) {
+        cards <- append(list(what_if = list(
+          id = "what_if", title = "What if they left",
+          stats = list(
+            list(label = "Cut off", value = as.character(length(eff$stranded))),
+            list(label = "Pieces", value = paste(eff$pieces_before, "to",
+                                                  eff$pieces_after)),
+            list(label = "Pairs in reach",
+                 value = pct(1 - eff$fragmentation_after))),
+          prose = describe_removal(eff),
+          people = character(0))), cards)
+      }
+      analysis <- attribute_now()
+      if (!is.null(analysis)) {
+        cards <- append(cards, list(attribute = list(
+          id = "attribute",
+          title = paste("By", analysis$property),
+          stats = list(
+            list(label = "Categories",
+                 value = as.character(nrow(analysis$per_category))),
+            list(label = "Ties inside",
+                 value = if (is.finite(analysis$ei)) {
+                   pct((1 - analysis$ei) / 2)
+                 } else "n/a"),
+            list(label = "Match with groups",
+                 value = if (is.finite(analysis$ari)) {
+                   sprintf("%.2f", analysis$ari)
+                 } else "n/a")),
+          prose = describe_attribute(analysis),
+          people = character(0))), after = 2)
+      }
+      gone <- removed_set()
+      undo <- if (length(gone) > 0) {
+        div(class = "what-if-row",
+          lapply(gone, function(nm) {
+            tags$button(type = "button", class = "person-chip what-if-back",
+              `data-back` = nm, `aria-label` = paste("Bring", nm, "back"),
+              paste("Bring back", nm))
+          }),
+          actionButton("what_if_clear", "Bring everyone back",
+                       class = "btn btn-sm"))
+      }
       tagList(
-        lapply(cards, card_ui),
-        uiOutput("route_ui"),
-        div(class = "panel-foot",
-          uiOutput("model_controls"),
-          htmlOutput("model_out"),
-          div(class = "caveat", caveat_line())
-        )
+        if (!is.null(cards$what_if)) tagList(card_ui(cards$what_if), undo),
+        lapply(cards[names(cards) != "what_if"], card_ui)
       )
     } else {
+      p <- people_table()
+      row <- if (is.null(p)) NULL else p[p$name == b$metrics$names[idx], , drop = FALSE]
+      facts <- if (!is.null(row) && nrow(row) == 1 && ncol(row) > 1) {
+        props <- setdiff(names(row), "name")
+        props <- props[!is.na(unlist(row[1, props]))]
+        if (length(props) > 0) {
+          tags$dl(class = "person-facts",
+            lapply(props, function(prop) tagList(
+              tags$dt(prop), tags$dd(as.character(row[[prop]][1])))))
+        }
+      }
       tagList(
         card_ui(person_card(b$metrics, idx, b$groups)),
+        facts,
+        div(class = "what-if-row",
+          actionButton("what_if_add", "What if they left?",
+                       class = "btn btn-sm")),
         div(class = "card slim",
           tags$label(`for` = "reach_depth", "Reach shown on the map"),
           selectInput("reach_depth", NULL, selectize = FALSE,
@@ -838,12 +1257,6 @@ server <- function(input, output, session) {
                       selected = isolate(input$reach_depth) %||% 1),
           actionButton("back_all", "Back to the whole network",
                        class = "btn")
-        ),
-        uiOutput("route_ui"),
-        div(class = "panel-foot",
-          uiOutput("model_controls"),
-          htmlOutput("model_out"),
-          div(class = "caveat", caveat_line())
         )
       )
     }
@@ -908,13 +1321,27 @@ server <- function(input, output, session) {
       model_text(list(ok = FALSE, text = res$message))
     }
   })
-  # Model output is held in its own reactive value rather than in the
-  # reading panel, so switching people or measures cannot silently throw
-  # away an answer the reader asked for.
   # The restate control, plus a chooser when the machine holds more than
   # one model. A reader who downloaded two of them did so in order to
   # compare, and sending them to Settings to type a name is not a
   # comparison.
+  # The panel's footer, shown once a network is loaded. It follows only
+  # whether there is a network, through a value that changes when that
+  # answer does, so clicks on the map never rebuild it and the model's
+  # status is not asked for again on every click.
+  has_network <- reactiveVal(FALSE)
+  observe({
+    now <- !is.null(bundle())
+    if (!identical(now, isolate(has_network()))) has_network(now)
+  })
+  output$panel_foot <- renderUI({
+    if (!has_network()) return(NULL)
+    div(class = "panel-foot",
+      uiOutput("model_controls"),
+      htmlOutput("model_out"),
+      div(class = "caveat", caveat_line()))
+  })
+
   output$model_controls <- renderUI({
     held <- tryCatch(ollama_status(pref_url())$models,
                      error = function(e) character(0))
@@ -984,15 +1411,10 @@ server <- function(input, output, session) {
       }))
   })
 
-  # The local model guide. Everything a first time reader needs, in the
-  # order they will ask: what is this, is it safe, how do I set it up,
-  # which one should I pick.
-  # The local model screen. It was one long column holding an
-  # explanation, a numbered list, a live setup panel, and four model
-  # cards, which is four documents in a dialog and a great deal of
-  # scrolling. It is three steps now, each one a thing to decide, with
-  # the state of the machine reported at the top so a reader can see
-  # which step they are actually on.
+  # The local model screen, as three steps, each one a thing to decide,
+  # with the state of the machine reported at the top so a reader can
+  # see which step they are actually on. Everything on one long page
+  # would be four documents in a dialog and a great deal of scrolling.
   show_models_modal <- function() {
     showModal(modalDialog(
       class = "models-modal", size = "l",
@@ -1086,7 +1508,10 @@ server <- function(input, output, session) {
     runtime_body <- if (identical(route, "managed") && st$managed_available) {
       tagList(
         tags$p(if (is.na(st$managed_path)) {
-          "Roughly a 500 MB download, once."
+          paste("A one time download of about",
+                if (identical(st$platform$id, "darwin")) "200 MB" else "1.7 GB",
+                "from the vendor's release page, checked against the",
+                "checksum published with it before it is opened.")
         } else {
           paste("Installed in this app's own folder at",
                 st$managed_path, "and removable from here.")
@@ -1106,8 +1531,7 @@ server <- function(input, output, session) {
       tagList(
         tags$p(paste(
           "A managed runtime is not offered on", st$platform$label,
-          "because the vendor ships an installer there rather than an",
-          "archive. The guided route works everywhere.")),
+          "yet. The guided route works everywhere.")),
         div(class = "btn-cluster",
           actionButton("run_recheck", "Check again", class = "btn")))
     } else {
@@ -1210,7 +1634,22 @@ server <- function(input, output, session) {
     write_prefs(list(setup_route = input$setup_route))
   }, ignoreInit = TRUE)
 
-  observeEvent(input$scan_machine, machine(machine_report()))
+  # The controls below act on the machine running the app, so they only
+  # act for someone at that machine.
+  local_client <- client_is_local(session$request)
+  remote_refused <- function() {
+    if (local_client) return(FALSE)
+    setup_note(paste(
+      "This copy of Tessera is being reached over a network, so it will",
+      "not download, start, remove, or read anything on the computer",
+      "serving it. Run Tessera on your own computer to set up a model."))
+    TRUE
+  }
+
+  observeEvent(input$scan_machine, {
+    if (remote_refused()) return(NULL)
+    machine(machine_report())
+  })
 
   observeEvent(input$run_recheck, {
     setup_tick(setup_tick() + 1)
@@ -1232,6 +1671,7 @@ server <- function(input, output, session) {
   }
 
   observeEvent(input$run_install, {
+    if (remote_refused()) return(NULL)
     if (too_soon()) {
       setup_note(paste("That is already running. A first install takes",
                        "several minutes; the progress bar reports where",
@@ -1254,6 +1694,7 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$run_start, {
+    if (remote_refused()) return(NULL)
     if (too_soon()) {
       setup_note("The server is already starting. Give it a moment.")
       return(NULL)
@@ -1296,6 +1737,7 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$drop_model_ok, {
+    if (remote_refused()) return(NULL)
     name <- input$pull_choice
     removeModal()
     req(name)
@@ -1321,6 +1763,7 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$drop_runtime_ok, {
+    if (remote_refused()) return(NULL)
     removeModal()
     withProgress(message = "Removing the runtime", value = 0.5, {
       res <- remove_runtime()
@@ -1331,6 +1774,7 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$run_pull, {
+    if (remote_refused()) return(NULL)
     name <- input$pull_choice
     req(name)
     withProgress(message = paste("Downloading", name), value = 0.3, {
@@ -1446,6 +1890,7 @@ server <- function(input, output, session) {
   # The census is recomputed here rather than reached for from the
   # research tab, so a download works whether or not that tab has been
   # opened in this session.
+  #
   # An undirected network has no census, so these controls are not on
   # the card for one. The handlers still write something a reader can
   # read rather than an empty file, since a download can be reached
@@ -1457,7 +1902,7 @@ server <- function(input, output, session) {
                        "triad census. Both describe direction."), file)
       return(invisible(NULL))
     }
-    write.csv(census[[part]], file, row.names = FALSE)
+    write_table(census[[part]], file)
   }
 
   output$dl_dyads <- downloadHandler(
@@ -1500,7 +1945,7 @@ server <- function(input, output, session) {
             between_groups = between, quick_reach = close,
             well_connected_circle = eigen, group,
             single_point_of_failure = is_cut) |>
-          write_csv(p)
+          write_table(p)
       })
       put("summary.txt", function(p) {
         cards <- describe_cards(b$metrics, b$groups)
@@ -1508,39 +1953,57 @@ server <- function(input, output, session) {
         writeLines(c(lines, caveat_line()), p)
       })
       put("diagnostics.csv", function(p) {
-        write.csv(global_diagnostics(b$metrics$graph, b$metrics$membership),
-                  p, row.names = FALSE)
+        write_table(global_diagnostics(b$metrics$graph, b$metrics$membership), p)
       })
       put("centralities.csv", function(p) {
-        write.csv(extended_centralities(b$metrics$graph), p,
-                  row.names = FALSE)
+        write_table(extended_centralities(b$metrics$graph), p)
       })
       put("dyad-census.csv", function(p) {
-        write.csv(census_now()$dyads, p, row.names = FALSE)
+        write_table(census_now()$dyads, p)
       })
       put("triad-census.csv", function(p) {
-        write.csv(census_now()$triads, p, row.names = FALSE)
+        write_table(census_now()$triads, p)
       })
-      put("ties.csv", function(p) write.csv(edges(), p, row.names = FALSE))
+      put("ties.csv", function(p) write_table(edges(), p))
+      people <- people_table()
+      if (!is.null(people)) {
+        put("people-attributes.csv", function(p) write_table(people, p))
+      }
+      if (length(attribute_choices()) > 0 && !is.null(input$attr_focus)) {
+        put("brokerage.csv", function(p) write_table(brokerage_now(), p))
+      }
+      put("places.csv", function(p) write_table(places_table(b), p))
+      put("layouts-compared.csv", function(p) {
+        tbl <- layout_table(b$layouts)
+        if (!is.null(tbl)) write_table(tbl, p)
+      })
+      put("key-players.csv", function(p) {
+        ranking <- key_players_now()$ranking
+        if (!is.null(ranking)) write_table(ranking, p)
+      })
+      put("map.svg", function(p) {
+        fig <- network_figure(shown_payload(), input$palette %||% "standard",
+                              dataset_title(input$dataset),
+                              grouping = display_grouping(), width = 7)
+        save_figure(p, fig, "svg", 7)
+      })
       put("analysis-igraph.R", function(p) {
-        writeLines(export_script(input$community_method %||% "louvain",
-                                 input$size_by %||% "degree", "igraph"), p)
+        writeLines(script_now("igraph"), p)
       })
       put("analysis-tidy.R", function(p) {
-        writeLines(export_script(input$community_method %||% "louvain",
-                                 input$size_by %||% "degree", "tidy"), p)
+        writeLines(script_now("tidy"), p)
       })
       put("map.png", function(p) {
         title <- dataset_title(input$dataset)
         ggplot2::ggsave(p,
-          plot = network_figure(b$payload, input$palette %||% "standard",
-                                title),
+          plot = network_figure(shown_payload(), input$palette %||% "standard",
+                                title, grouping = display_grouping()),
           width = 9, height = 7.5, dpi = 200, bg = "white")
       })
       stats <- stats_result()
       if (!is.null(stats) && is.null(stats$error)) {
         put("statistics.csv", function(p) {
-          write.csv(stats$table, p, row.names = FALSE)
+          write_table(stats$table, p)
         })
       }
       put("README.txt", function(p) {
@@ -1569,25 +2032,46 @@ server <- function(input, output, session) {
   # Running is a deliberate act. Several hundred random networks take
   # real seconds, and R answers one thing at a time, so a tab that
   # started computing on arrival would look like one that had hung.
+  # Which grouping the crossing test shuffles. The groups found in the
+  # ties are the default; a property from the people file or the
+  # positions can be tested instead, which is usually the question a
+  # reader with a team list actually has.
+  output$stat_grouping_ui <- renderUI({
+    choices <- grouping_choices()
+    choices <- choices[choices != "core"]
+    if (length(choices) <= 1) return(NULL)
+    div(class = "control",
+      tags$label(`for` = "stat_grouping", "Groups to test"),
+      selectInput("stat_grouping", NULL, selectize = FALSE, width = "220px",
+                  choices = choices))
+  })
+
   observeEvent(input$run_stats, {
     b <- bundle()
     if (is.null(b)) {
       showNotification("Load a network first.", type = "message")
       return(NULL)
     }
+    tested <- grouping_for(input$stat_grouping %||% "detected")
+    run_on <- b$metrics
+    if (!is.null(tested)) run_on$membership <- tested$codes
     reps <- as.integer(input$stat_reps %||% 500)
     # The progress bar follows the run rather than sitting at a fifth of
     # the way across for the whole of it. A bar that does not move is a
     # bar that says the app has hung.
     withProgress(message = "Building random networks", value = 0.02, {
       res <- tryCatch(
-        network_statistics(b$metrics, reps = reps,
+        network_statistics(run_on, reps = reps,
                            conditioning = input$stat_null %||% "edges",
                            on_step = function(done) {
                              setProgress(value = min(0.95, done))
                            }),
         error = function(e) list(error = conditionMessage(e)))
     })
+    if (!is.null(tested) && is.null(res$error) && nrow(res$table) > 0) {
+      res$table$measure[res$table$key == "ei"] <- paste0(
+        "Crossing between ", tested$property, " categories (E-I)")
+    }
     stats_result(res)
     session$sendCustomMessage("scroll-to", "stats-results")
   })
@@ -1820,9 +2304,9 @@ server <- function(input, output, session) {
         )),
 
       # The file first, on its own line. The model control below it,
-      # behind a rule. They were side by side and reading as one
-      # control, which they are not: one saves what is on the screen and
-      # the other asks a program to write about it.
+      # behind a rule. Side by side they would read as one control,
+      # which they are not: one saves what is on the screen and the
+      # other asks a program to write about it.
       div(class = "stat-actions",
         downloadButton("dl_stats", "Download these results (CSV)",
                        class = "btn")),
@@ -1865,7 +2349,7 @@ server <- function(input, output, session) {
     content = function(file) {
       res <- stats_result()
       req(res, is.null(res$error))
-      write.csv(res$table, file, row.names = FALSE)
+      write_table(res$table, file)
     })
 
   # The model can restate these too, and the same rule applies: it is
@@ -1970,9 +2454,12 @@ server <- function(input, output, session) {
         min_weight = as.character(input$min_weight %||% 1),
         palette = input$palette %||% "standard",
         community_method = input$community_method %||% "louvain",
+        color_by = input$color_by %||% "detected",
+        layout = input$layout_choice %||% "auto",
+        removed = as.list(removed_set()),
         selected = as.character(selected_index() %||% "")
       )
-      save_session(file, session_snapshot(ed, view))
+      save_session(file, session_snapshot(ed, view, people_table()))
     })
 
   observeEvent(input$resume_file, {
@@ -1985,7 +2472,10 @@ server <- function(input, output, session) {
     restored <- res$edges
     if (isTRUE(res$view$directed)) attr(restored, "directed") <- TRUE
     resumed_edges(restored)
-    updateSelectInput(session, "dataset", selected = "resumed")
+    resumed_people(res$people)
+    updateSelectInput(session, "dataset",
+                      choices = c(DATASET_CHOICES, "Saved session" = "resumed"),
+                      selected = "resumed")
     # The view is restored where the control exists. Controls that are
     # rendered on demand are set after the network loads rather than
     # here, since setting an input that is not on screen does nothing.
@@ -2008,6 +2498,8 @@ server <- function(input, output, session) {
   # The view controls do not exist until a network is on screen, so a
   # restored view waits here until they do.
   pending_view <- reactiveVal(NULL)
+  restored_color <- reactiveVal(NULL)
+  restored_layout <- reactiveVal(NULL)
   observeEvent(bundle(), {
     v <- pending_view()
     if (is.null(v) || is.null(bundle())) return(NULL)
@@ -2020,8 +2512,24 @@ server <- function(input, output, session) {
     if (!is.null(v$sort_by)) {
       updateSelectInput(session, "sort_by", selected = v$sort_by)
     }
+    if (is.character(v$color_by) && length(v$color_by) == 1) {
+      restored_color(v$color_by)
+      updateSelectInput(session, "color_by", selected = v$color_by)
+    }
+    # A layout comes back only if it is one the app knows. One that does
+    # not suit this network falls back to the recommendation when the
+    # menu is drawn, as a choice carried between networks does.
+    if (is.character(v$layout) && length(v$layout) == 1 &&
+        v$layout %in% c("auto", LAYOUTS$key)) {
+      restored_layout(v$layout)
+      updateSelectInput(session, "layout_choice", selected = v$layout)
+    }
+    # Only names that are in this network come back, so a session file
+    # cannot take out someone who is not there.
+    gone <- intersect(as.character(unlist(v$removed)), bundle()$metrics$names)
+    if (length(gone) > 0) removed_set(gone)
     pending_view(NULL)
-  })
+  }, priority = -5)
 
   # ---- Preferences --------------------------------------------------
   # Read once at the start of the session and written whenever one of
@@ -2081,11 +2589,21 @@ server <- function(input, output, session) {
           div(class = "btn-cluster",
             downloadButton("dl_people", "People (CSV)", class = "btn"),
             downloadButton("dl_summary", "Summary (text)", class = "btn"),
-            downloadButton("dl_figure", "Map figure (PNG)", class = "btn"),
           downloadButton("dl_everything", "Everything (ZIP)",
                          class = "btn btn-primary")
           )
-        )
+        ),
+        div(class = "control",
+          tags$label(`for` = "fig_width", "Figure size"),
+          selectInput("fig_width", NULL, choices = FIGURE_WIDTHS,
+                      selected = 7, width = "250px", selectize = FALSE)),
+        div(class = "control",
+          tags$label(`for` = "fig_format", "Format"),
+          selectInput("fig_format", NULL, choices = FIGURE_FORMATS,
+                      width = "100px", selectize = FALSE)),
+        div(class = "control",
+          tags$label("Map figure"),
+          downloadButton("dl_figure", "Download figure", class = "btn"))
       ),
       # Two ways to see the rest of it, because they answer different
       # questions. The in place expansion keeps the table where it is
@@ -2183,24 +2701,35 @@ server <- function(input, output, session) {
           between_groups = between, quick_reach = close,
           well_connected_circle = eigen, group,
           single_point_of_failure = is_cut) |>
-        write_csv(file)
+        write_table(file)
     })
 
   # The figure is exported on a white ground whatever mode the app is
   # in, because it is going into a document or a slide rather than back
   # onto this screen. It follows the color setting, though, since a
   # reader who chose a palette for a reason needs that reason to survive
-  # the export.
+  # the export, and so does whatever the map is colored by. The format
+  # and width are checked against the offered choices, since both arrive
+  # from the page.
+  figure_format <- reactive({
+    f <- input$fig_format
+    if (isTRUE(f %in% FIGURE_FORMATS)) f else "png"
+  })
+  figure_width <- reactive({
+    w <- suppressWarnings(as.numeric(input$fig_width))
+    if (isTRUE(w %in% FIGURE_WIDTHS)) w else 7
+  })
   output$dl_figure <- downloadHandler(
-    filename = function() "network_map.png",
+    filename = function() paste0("network_map.", figure_format()),
     content = function(file) {
       b <- bundle()
       req(b)
       pal <- input$palette %||% "standard"
-      title <- dataset_title(input$dataset)
-      fig <- network_figure(b$payload, pal, title)
-      ggplot2::ggsave(file, fig, width = 9, height = 7.5, dpi = 300,
-                      bg = "white")
+      if (!isTRUE(pal %in% names(figure_palettes))) pal <- "standard"
+      fig <- network_figure(shown_payload(), pal, dataset_title(input$dataset),
+                            grouping = display_grouping(),
+                            width = figure_width())
+      save_figure(file, fig, figure_format(), figure_width())
     })
 
   # The text summary is the reading panel as a file, caveat included.
@@ -2251,6 +2780,43 @@ server <- function(input, output, session) {
         card(class = "research-card",
           clipped_card("Dyad and triad census", uiOutput("census_body")))
       ),
+      uiOutput("attribute_research"),
+      card(class = "research-card full",
+        card_header("Where people sit"),
+        p(class = "helper-note", paste(
+          "Two ways of sorting people by their place in the whole",
+          "rather than by who they cluster with. Core and periphery",
+          "(Borgatti and Everett) finds the densely tied center and the",
+          "loosely tied edge. Positions group people who are tied to",
+          "the same others, whether or not they know each other, which",
+          "is how roles show up in a network. Both can color the map",
+          "from Color by on the Explore tab.")),
+        uiOutput("positions_body")),
+      card(class = "research-card full",
+        card_header("Map layouts"),
+        p(class = "helper-note", paste(
+          "Every layout that suits this network, measured on the four",
+          "things that most affect how readable a network drawing is:",
+          "how many ties cross, how closely distances on the map follow",
+          "the steps between people, how cleanly the groups separate,",
+          "and how many people sit on top of someone else. Lower is",
+          "better for all but group separation. The score combines them",
+          "with crossings weighted most, and the lowest score is the",
+          "recommendation, unless the network is a tree or its ties all",
+          "run one way, which have drawings of their own. Choose any",
+          "layout from Layout on the Explore tab, or step through them",
+          "with the button on the map.")),
+        uiOutput("layouts_body")),
+      card(class = "research-card full",
+        card_header("Who the network depends on"),
+        p(class = "helper-note", paste(
+          "Each person taken out on their own, ranked by how much of",
+          "the network would lose touch with the rest. This is",
+          "fragmentation from Borgatti's key player work: the share of",
+          "pairs who could no longer reach each other. It differs from",
+          "betweenness, which counts how much passes through a person",
+          "rather than what breaks without them.")),
+        uiOutput("key_player_body")),
       card(class = "research-card full",
         card_header("Extended centralities"),
         p(class = "helper-note",
@@ -2271,11 +2837,14 @@ server <- function(input, output, session) {
         card_header("Reproducible script"),
         p(class = "helper-note",
           paste("A runnable script that recreates this analysis outside",
-                "the app. The community algorithm follows your choice",
-                "above. Two dialects are offered because the choice is",
-                "not about which is better: take igraph to drop into an",
-                "existing analysis, or tidy to stay in the tidyverse and",
-                "get a figure worth putting in a document.")),
+                "the app and draws every view of the map: the groups,",
+                "core and periphery, positions, a people file property,",
+                "and who is cut off when people leave. It follows the",
+                "algorithm above and the map's layout, sizing, palette,",
+                "coloring, and anyone taken out. Two dialects are offered because",
+                "the choice is not about which is better: take igraph to",
+                "drop into an existing analysis, or tidy to stay in the",
+                "tidyverse and get maps you can restyle.")),
         # A menu rather than a pair of inline radio controls. Every
         # other choice in this app is made from a menu, and the inline
         # radio markup Bootstrap 5 emits puts its control outside the
@@ -2434,17 +3003,357 @@ server <- function(input, output, session) {
                    class = "people-table", name = "full")))
   })
 
+  # The people file on the Research tab: how each property's categories
+  # mix, how closely the groups in the ties follow it, and who brokers
+  # between its categories.
+  output$attribute_research <- renderUI({
+    attrs <- attribute_choices()
+    if (length(attrs) == 0) return(NULL)
+    keep <- isolate(input$attr_focus)
+    card(class = "research-card full",
+      card_header("People attributes"),
+      p(class = "helper-note", paste(
+        "What the people file adds. The E-I index (Krackhardt and",
+        "Stern) runs from minus one, every tie inside a category, to",
+        "plus one, every tie between categories. Assortativity",
+        "(Newman) asks the same question allowing for category sizes.",
+        "Agreement compares the categories with the groups found in",
+        "the ties, from zero, unrelated, to one, identical. People the",
+        "file does not describe are left out of all three.")),
+      div(class = "card-control",
+        tags$label(`for` = "attr_focus", "Property"),
+        selectInput("attr_focus", NULL, choices = attrs, width = "240px",
+                    selectize = FALSE,
+                    selected = if (isTRUE(keep %in% attrs)) keep else attrs[1])),
+      uiOutput("attribute_detail"))
+  })
+
+  # The property the Research tab examines. It is chosen separately
+  # from the map's coloring, since a reader often wants the map in the
+  # groups found in the ties while reading about teams beside it.
+  attr_focus_grouping <- reactive({
+    b <- bundle(); p <- people_table()
+    prop <- input$attr_focus
+    req(b, p, prop, prop %in% attribute_choices())
+    attribute_codes(p, b$metrics$names, prop)
+  })
+
+  # Brokerage walks every two step path, so it is held in a reactive
+  # and shared by the card and the download rather than computed twice.
+  brokerage_now <- reactive({
+    b <- bundle(); req(b)
+    brokerage_roles(b$metrics, attr_focus_grouping())
+  })
+
+  # The summary numbers lead, then the sentence that reads them, then
+  # the tables, in the order a reader decides whether to keep going.
+  output$attribute_detail <- renderUI({
+    b <- bundle(); req(b)
+    grouping <- attr_focus_grouping()
+    an <- attribute_analysis(b$metrics, grouping)
+    br <- brokerage_now()
+    pc <- an$per_category
+    category_cells <- list(pc$category, as.character(pc$people),
+                           as.character(pc$ties_inside),
+                           as.character(pc$ties_to_others),
+                           fixed_text(pc$ei, 2))
+    mx <- an$mixing
+    mixing_cells <- list(mx$first, mx$second, as.character(mx$ties))
+    broker_block <- if (is.null(br)) {
+      tags$p(class = "guard-note", paste(
+        "Brokerage roles are counted for networks of up to",
+        format(BROKERAGE_LIMIT, big.mark = ","), "people."))
+    } else {
+      directed <- isTRUE(attr(br, "directed"))
+      labels <- brokerage_role_labels(directed)
+      roles <- names(labels)
+      cells <- c(list(br$name, br$category),
+                 lapply(roles, function(r) as.character(br[[r]])),
+                 list(as.character(br$total)))
+      table_block("Brokerage roles",
+        note = paste(
+          "Gould and Fernandez roles. Each count is a two step path",
+          "through this person whose ends are not tied to each other.",
+          "A coordinator links two people of their own category, a",
+          "consultant links two people of one other category, a",
+          if (directed) {
+            paste("representative passes something from their own",
+                  "category out to another, a gatekeeper lets something",
+                  "in from outside to their own,")
+          } else {
+            paste("representative or gatekeeper links their own",
+                  "category with another (without direction the two",
+                  "cannot be told apart),")
+          },
+          "and a liaison links two categories that are both not their",
+          "own."),
+        preview_with_full(c("Name", grouping$property, unname(labels), "Total"),
+                          cells, c("left", "left", rep("num", length(roles) + 1)),
+                          "people"),
+        open_label = "Open the full table", name = "full",
+        actions = downloadButton("dl_brokerage", "Brokerage (CSV)",
+                                 class = "btn"))
+    }
+    tagList(
+      div(class = "stat-row",
+        div(class = "stat",
+          tags$span(class = "stat-value", fixed_text(an$ei, 2)),
+          tags$span(class = "stat-label", "E-I index")),
+        div(class = "stat",
+          tags$span(class = "stat-value", fixed_text(an$assortativity, 2)),
+          tags$span(class = "stat-label", "Assortativity")),
+        div(class = "stat",
+          tags$span(class = "stat-value", fixed_text(an$ari, 2)),
+          tags$span(class = "stat-label", "Agreement (adjusted Rand)")),
+        div(class = "stat",
+          tags$span(class = "stat-value", fixed_text(an$nmi, 2)),
+          tags$span(class = "stat-label", "Agreement (mutual information)"))),
+      tags$p(class = "stat-reading", describe_attribute(an),
+        if (an$people_left_out > 0) paste(
+          an$people_left_out, if (an$people_left_out == 1) "person" else "people",
+          "without a recorded value and", an$ties_left_out,
+          if (an$ties_left_out == 1) "tie" else "ties",
+          "to them are left out.")),
+      table_block("Categories",
+        preview_with_full(c(grouping$property, "People", "Ties inside",
+                            "Ties to others", "E-I"),
+                          category_cells, c("left", rep("num", 4)),
+                          "categories"),
+        open_label = "Open the full table", name = "full"),
+      table_block("Who is tied to whom",
+        preview_with_full(c("Category", "Category", "Ties"), mixing_cells,
+                          c("left", "left", "num"), "pairs"),
+        open_label = "Open the full table", name = "full"),
+      broker_block)
+  })
+
+  output$dl_brokerage <- downloadHandler(
+    filename = function() paste0("tessera-brokerage-", Sys.Date(), ".csv"),
+    content = function(file) {
+      br <- brokerage_now()
+      req(br)
+      write_table(br, file)
+    })
+
+  # Core and periphery and the positions share one card because they
+  # answer one question two ways: where a person sits in the whole. The
+  # guard names the size limit rather than leaving an empty card, since
+  # an empty card reads as a fault.
+  output$positions_body <- renderUI({
+    b <- bundle(); req(b)
+    cp <- core_now()
+    pos <- positions_now()
+    if (is.null(cp) && is.null(pos)) {
+      return(tags$p(class = "guard-note", paste(
+        "Both comparisons need between six and",
+        format(POSITION_LIMIT, big.mark = ","), "people.")))
+    }
+    image_block <- if (!is.null(pos)) {
+      tbl <- position_image_table(pos)
+      cells <- c(list(tbl$position, as.character(tbl$people)),
+                 lapply(pos$labels, function(l) fixed_text(tbl[[l]], 2)))
+      members <- vapply(pos$members, function(m) {
+        paste(utils::head(m, 8), collapse = ", ")
+      }, "")
+      tagList(
+        tags$p(class = "stat-reading", describe_positions(pos)),
+        table_block("Ties between positions",
+          note = paste(
+            "Each cell is the share of possible ties present, from the",
+            "row's position to the column's. The network as a whole",
+            "holds", fixed_text(pos$density, 2), "of its possible ties, so",
+            "a cell well above that is a block of ties."),
+          preview_with_full(c("Position", "People", pos$labels), cells,
+                            c("left", rep("num", pos$k + 1)), "positions"),
+          open_label = "Open the full table", name = "full"),
+        table_block("Who is in each position",
+          preview_with_full(c("Position", "Some of its people"),
+                            list(pos$labels, members), c("left", "left"),
+                            "positions"),
+          open_label = "Open the full table", name = "full"))
+    }
+    tagList(
+      if (!is.null(cp)) tagList(
+        div(class = "stat-row",
+          div(class = "stat",
+            tags$span(class = "stat-value", length(cp$core)),
+            tags$span(class = "stat-label", "In the core")),
+          div(class = "stat",
+            tags$span(class = "stat-value", fixed_text(cp$fit, 2)),
+            tags$span(class = "stat-label", "Core fit")),
+          if (!is.null(pos)) div(class = "stat",
+            tags$span(class = "stat-value", pos$k),
+            tags$span(class = "stat-label", "Positions"))),
+        tags$p(class = "stat-reading", describe_core(cp))),
+      image_block,
+      div(class = "btn-cluster",
+        downloadButton("dl_positions", "Places (CSV)", class = "btn")))
+  })
+
+  output$layouts_body <- renderUI({
+    b <- bundle(); req(b)
+    layout_version()
+    lib <- b$layouts
+    tbl <- layout_table(lib)
+    shown <- LAYOUTS$label[LAYOUTS$key == current_layout()]
+    tagList(
+      tags$p(class = "stat-reading", lib$reason),
+      tags$p(class = "helper-note", paste0("On the map now: ", shown, ".")),
+      if (!is.null(tbl)) tagList(
+        table_block("Layouts compared",
+          note = paste(
+            "Crossings are pairs of ties that cross, per tie. Distance",
+            "error is normalized stress. Group separation is the average",
+            "silhouette of the groups found in the ties, from minus one",
+            "to one. Crowded is the share of people with someone within",
+            "a node's width. Each layout is measured before the final",
+            "step that nudges overlapping people apart."),
+          preview_with_full(
+            c("Layout", "Crossings per tie", "Distance error",
+              "Group separation", "Crowded", "Score"),
+            list(ifelse(tbl$recommended, paste(tbl$layout, "(recommended)"),
+                        tbl$layout),
+                 fixed_text(tbl$crossings_per_tie, 2),
+                 fixed_text(tbl$distance_error, 3),
+                 ifelse(is.na(tbl$group_separation), "None",
+                        fixed_text(tbl$group_separation, 2)),
+                 fixed_text(tbl$crowded_share, 2),
+                 fixed_text(tbl$score, 2)),
+            c("left", rep("num", 5)), "layouts"),
+          open_label = "Open the full table", name = "full"),
+        div(class = "btn-cluster",
+          downloadButton("dl_layouts", "Layouts compared (CSV)", class = "btn"))),
+      if (layout_comparable(lib)) tagList(
+        tags$p(class = "helper-note", paste(
+          "Networks of more than", LAYOUT_COMPARE_LIMIT, "people are not",
+          "compared when they load, so the map appears without a wait.",
+          "Comparing this one takes a few seconds.")),
+        div(class = "btn-cluster",
+          actionButton("compare_layouts", "Compare layouts", class = "btn")))
+    )
+  })
+
+  # The comparison on request, for a network too large to compare when
+  # it loads. It changes the library in place, so the count tells the
+  # menu, the map, and this card to read it again. A reader on the
+  # recommendation sees the map move if the comparison picks another.
+  observeEvent(input$compare_layouts, {
+    b <- bundle(); req(b)
+    if (!layout_comparable(b$layouts)) return(NULL)
+    withProgress(message = "Comparing layouts", value = 0.5, {
+      layout_compare(b$layouts)
+    })
+    session$sendCustomMessage("layout-cache",
+      list(layouts = layouts_wire(b$layouts), meta = layouts_meta(b$layouts)))
+    layout_version(layout_version() + 1)
+  })
+
+  output$dl_layouts <- downloadHandler(
+    filename = function() paste0("tessera-layouts-", Sys.Date(), ".csv"),
+    content = function(file) {
+      b <- bundle(); req(b)
+      tbl <- layout_table(b$layouts)
+      req(tbl)
+      write_table(tbl, file)
+    })
+
+  output$dl_positions <- downloadHandler(
+    filename = function() paste0("tessera-positions-", Sys.Date(), ".csv"),
+    content = function(file) {
+      b <- bundle(); req(b)
+      write_table(places_table(b), file)
+    })
+
+  # Core membership and position for everyone, the table both the
+  # download and the full export write.
+  places_table <- function(b) {
+    cp <- core_now(); pos <- positions_now()
+    tibble(name = b$metrics$names,
+           core_or_periphery = if (is.null(cp)) NA_character_ else
+             ifelse(cp$in_core, "Core", "Periphery"),
+           position = if (is.null(pos)) NA_character_ else
+             pos$labels[pos$codes])
+  }
+
+  # The ranking removes each person in turn, which on a large network
+  # takes a few seconds, so it waits until the Research tab asks for it
+  # and is then kept for the card, the download, and the archive.
+  key_players_now <- reactive({
+    b <- bundle(); req(b)
+    list(ranking = key_player_ranking(b$metrics),
+         set = key_player_set(b$metrics, k = 3))
+  })
+
+  output$key_player_body <- renderUI({
+    kp <- key_players_now()
+    if (is.null(kp$ranking)) {
+      return(tags$p(class = "guard-note", paste(
+        "The ranking is computed for networks of three to",
+        format(KEY_PLAYER_LIMIT, big.mark = ","), "people.")))
+    }
+    r <- kp$ranking
+    cells <- list(r$name, fixed_text(100 * r$fragmentation_rise, 1),
+                  as.character(r$people_stranded), as.character(r$ties_held),
+                  fixed_text(r$betweenness, 1))
+    tagList(
+      if (!is.null(kp$set)) div(class = "key-set",
+        tags$p(class = "stat-reading", paste(
+          "The three departures that would cost the most together,",
+          "chosen one at a time.", describe_removal(kp$set))),
+        actionButton("key_set_show", "Show this on the map",
+                     class = "btn btn-primary")),
+      table_block("Each person on their own",
+        preview_with_full(c("Name", "Pairs cut off (%)", "Stranded",
+                            "Ties", "Betweenness"),
+                          cells, c("left", rep("num", 4)), "people"),
+        open_label = "Open the full table", name = "full",
+        actions = downloadButton("dl_key_players", "Ranking (CSV)",
+                                 class = "btn")))
+  })
+
+  # Showing the set on the map means the Explore tab, in the groups
+  # found in the ties, so the people taken out are seen against the
+  # structure they are being taken out of.
+  observeEvent(input$key_set_show, {
+    kp <- key_players_now()
+    if (is.null(kp$set)) return(NULL)
+    removed_set(kp$set$removed)
+    updateSelectInput(session, "color_by", selected = "detected")
+    nav_select("main_nav", "Explore", session = session)
+  })
+
+  output$dl_key_players <- downloadHandler(
+    filename = function() paste0("tessera-key-players-", Sys.Date(), ".csv"),
+    content = function(file) {
+      kp <- key_players_now()
+      req(kp$ranking)
+      write_table(kp$ranking, file)
+    })
+
+  # The script follows what is on screen: the community algorithm, the
+  # measure people are sized by, the palette, the view the map is
+  # colored by, and anyone taken out in the What if view. A view of a
+  # people file property names only the column; the file itself stays
+  # with the reader and is never written into the script.
+  script_now <- function(dialect) {
+    export_script(input$community_method %||% "louvain",
+                  input$size_by %||% "degree", dialect,
+                  palette = input$palette %||% "standard",
+                  color_by = input$color_by %||% "detected",
+                  removed = removed_set(),
+                  directed = isTRUE(attr(edges(), "directed")),
+                  layout = current_layout() %||% "force")
+  }
+
   output$export_code <- renderText({
-    method <- input$community_method %||% "louvain"
-    size <- input$size_by %||% "degree"
-    export_script(method, size, input$script_dialect %||% "igraph")
+    script_now(input$script_dialect %||% "igraph")
   })
 
   output$dl_extended <- downloadHandler(
     filename = function() "extended_centralities.csv",
     content = function(file) {
       b <- bundle(); req(b)
-      write_csv(extended_centralities(b$metrics$graph), file)
+      write_table(extended_centralities(b$metrics$graph), file)
     })
 
   output$dl_script <- downloadHandler(
@@ -2456,10 +3365,7 @@ server <- function(input, output, session) {
       }
     },
     content = function(file) {
-      method <- input$community_method %||% "louvain"
-      size <- input$size_by %||% "degree"
-      writeLines(export_script(method, size,
-                               input$script_dialect %||% "igraph"), file)
+      writeLines(script_now(input$script_dialect %||% "igraph"), file)
     })
 }
 

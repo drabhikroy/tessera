@@ -153,15 +153,6 @@ overview_emblem <- function() {
     paste(marks, collapse = "")))
 }
 
-# One card of the three that say what the app does. Kept as a function
-# so the three read as three of the same thing rather than three blocks
-# of markup that happen to look alike.
-overview_card <- function(title, body) {
-  div(class = "ov-card",
-    tags$h3(title),
-    tags$p(body))
-}
-
 # The example CSV. Three columns, six rows, small enough to read at a
 # glance and shaped exactly like the file the app expects, so a person
 # can compare it against their own spreadsheet without opening the help.
@@ -185,9 +176,13 @@ overview_csv <- function() {
               "</table>"))
 }
 
-# The whole screen. The order is deliberate: the picture and the claim
-# first, then what the two tabs give back, then the worked example, then
-# what the app asks for, then the ground rules about where data goes.
+# The whole screen. It is built to welcome rather than to inform: one
+# sentence about what Tessera does and two clear ways to start, then
+# three short steps, then a small worked example a reader can check by
+# eye. Everything a careful reader may want before trusting it (the
+# file format, the full list of what is inside, the ground rules about
+# data) is one click away in sections that open in place, so it is
+# there without competing with the first impression.
 overview_body <- function() {
   tagList(
     div(class = "ov-hero",
@@ -195,93 +190,95 @@ overview_body <- function() {
         tags$h1(class = "ov-title", "Tessera"),
         tags$p(class = "ov-tagline", APP_TAG),
         tags$p(class = "ov-lede", paste(
-          "Tessera takes a list of who is connected to whom and turns it",
-          "into a map you can read. It names the people who hold the",
-          "network together, the groups it falls into, and the places",
-          "where it would break if one person left. Every number comes",
-          "with a sentence saying what it means.")),
+          "Turn a list of who works with whom into a map you can read,",
+          "with plain sentences that say who holds the group together",
+          "and where it would come apart.")),
         div(class = "ov-actions",
-          actionButton("ov_open_sample", "Open a sample network",
+          actionButton("ov_open_sample", "Try a sample network",
                        class = "btn btn-primary"),
-          actionButton("ov_open_tour", "Take the walkthrough",
-                       class = "btn"))
+          actionButton("ov_open_upload", "Load your own file",
+                       class = "btn")),
+        tags$p(class = "ov-quiet",
+          actionLink("ov_open_tour", "Take the two minute walkthrough"),
+          tags$span(class = "ov-dot", `aria-hidden` = "true", HTML("&middot;")),
+          tags$span("Your file stays on this computer."))
       ),
       div(class = "ov-hero-art", overview_emblem())
     ),
 
-    tags$h2(class = "ov-section", "What you get"),
-    div(class = "ov-cards",
-      overview_card("A map and a reading of it", paste(
-        "The Explore tab holds the network map, a panel that describes",
-        "what the map shows in plain sentences, and a table of every",
-        "person with their position in the network. Choosing a person",
-        "lights their part of the map and writes about them.")),
-      overview_card("The full statistics underneath", paste(
-        "The Research tab holds extended centralities, a choice of",
-        "community detection algorithms, global diagnostics, the dyad",
-        "and triad census, and an R script that reproduces the whole",
-        "analysis outside this app.")),
-      overview_card("Nothing leaves the machine", paste(
-        "The file you load is read in memory and never sent anywhere.",
-        "There is no account, no server, and no telemetry. The optional",
-        "language model connection speaks to a local Ollama server on",
-        "this same machine or to nothing at all."))
-    ),
+    tags$ol(class = "ov-steps", `aria-label` = "How it works",
+      overview_step(1, "Bring a list of ties",
+        "Two columns, who and with whom. A spreadsheet saved as CSV works."),
+      overview_step(2, "See the map",
+        "People who work together sit together, and each group gets its own color and shape."),
+      overview_step(3, "Read what it means",
+        "Plain sentences name the people who connect everyone and the places the network could break.")),
 
-    tags$h2(class = "ov-section", "A worked example"),
     div(class = "ov-worked",
       div(class = "ov-worked-art", overview_art(with_labels = TRUE)),
       div(class = "ov-worked-text",
-        tags$p(paste(
-          "Seven people, eight ties, three groups. The map above is what",
-          "Tessera makes of it. The panel beside the map would read",
-          "something close to this:")),
+        tags$p(class = "ov-worked-lead",
+          "Seven people and eight ties. Tessera would say:"),
         tags$blockquote(class = "ov-quote", paste(
-          "This snapshot covers 7 people joined by 8 ties. The network",
-          "is moderately connected: about 38 percent of all possible",
-          "ties are present. Everyone can reach everyone else. Dev sits",
-          "on more of the shortest paths between other people than",
-          "anyone else, which suggests they carry much of the traffic",
-          "between groups. Removing Dev would split the network into",
-          "three pieces.")),
-        tags$p(class = "ov-note", paste(
-          "The sentences are computed from the same numbers the Research",
-          "tab reports. They hedge on purpose. A snapshot of ties",
-          "suggests where attention sits; it does not explain why."))
+          "Everyone can reach everyone else. Dev sits on more of the",
+          "shortest paths between other people than anyone else, which",
+          "suggests they carry much of the traffic between groups.",
+          "Removing Dev would split the network into three pieces."))
       )
     ),
 
-    tags$h2(class = "ov-section", "What Tessera asks for"),
-    div(class = "ov-asks",
-      div(class = "ov-ask",
-        tags$h3("A list of ties"),
-        tags$p(paste(
-          "One row per connection. The first two columns name the two",
-          "ends of the tie. A third column is optional and gives the",
-          "tie a strength; without it every tie counts the same.")),
-        overview_csv()
-      ),
-      div(class = "ov-ask",
-        tags$h3("Nothing else"),
-        tags$p(paste(
-          "No headers beyond those, no identifier scheme, no date",
-          "format, no preparation step. Names can be people, teams,",
-          "organizations, or anything else that has connections. If a",
-          "file does not read, the app says what the file needs rather",
-          "than what the parser objected to.")),
-        tags$p(class = "ov-note", paste(
-          "Two sample networks ship with the app, so the fastest way to",
-          "see what it does is to open one and read the panel."))
-      )
+    div(class = "ov-more",
+      tags$details(class = "ov-detail",
+        tags$summary("What the file looks like"),
+        div(class = "ov-detail-body",
+          tags$p(paste(
+            "One row per connection. The first two columns name the two",
+            "ends of the tie. A third column is optional and gives the",
+            "tie a strength; without it every tie counts the same.")),
+          overview_csv(),
+          tags$p(class = "ov-note", paste(
+            "A who by whom matrix, or a GraphML, GML, or Pajek file from",
+            "another program, works as well. If a file does not read, the",
+            "app says what the file needs.")))),
+      tags$details(class = "ov-detail",
+        tags$summary("What else is inside"),
+        div(class = "ov-detail-body",
+          tags$ul(
+            tags$li(paste(
+              "Explore: the map in several layouts, a reading panel,",
+              "and a table of everyone, with a person's part of the map",
+              "lit when you choose them.")),
+            tags$li(paste(
+              "Research: extended centralities, community detection,",
+              "core and periphery, positions, whose departure would cost",
+              "most, and an R script that reproduces it all.")),
+            tags$li(paste(
+              "Teams, sites, and roles: add a people file and color the",
+              "map by team, see how much each keeps to itself, and who",
+              "brokers between them."))))),
+      tags$details(class = "ov-detail",
+        tags$summary("Where your data goes"),
+        div(class = "ov-detail-body",
+          tags$p(paste(
+            "Nowhere. The file you load is read in memory on this",
+            "computer and never sent anywhere. There is no account and",
+            "no telemetry. The optional language model speaks only to a",
+            "local Ollama server on this same machine."))))
     ),
 
     div(class = "ov-close",
       tags$p(paste(
-        "Tessera is free and open source under the PolyForm",
-        "Noncommercial License. The computation is classical graph",
-        "statistics from igraph and tidygraph, and the explanations are",
-        "written from those numbers by rules that can be read in the",
-        "source. Built by Abhik Roy."))
-    )
+        "Free for noncommercial use under the PolyForm Noncommercial",
+        "License. Built by Abhik Roy.")))
   )
+}
+
+# One of the three steps under the hero: a number, a short title, and a
+# single sentence. A list item, so a screen reader announces it as step
+# one of three.
+overview_step <- function(n, title, body) {
+  tags$li(class = "ov-step",
+    tags$span(class = "ov-step-num", `aria-hidden` = "true", n),
+    div(tags$h2(class = "ov-step-title", title),
+        tags$p(class = "ov-step-body", body)))
 }

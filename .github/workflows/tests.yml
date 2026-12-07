@@ -30,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -44,9 +46,9 @@ jobs:
       # The force layout is checked for correctness and then measured.
       # The measurement is not a pass or fail on its own, since a runner
       # is slower than a laptop, but the shape of the growth is: Barnes
-      # and Hut has to cost close to linearly, and a change that broke
-      # the quadtree would show here as quadratic growth long before it
-      # showed as a map that felt heavy.
+      # and Hut has to cost close to linearly, and damage to the quadtree
+      # shows here as quadratic growth long before it shows as a map that
+      # feels heavy.
       - name: Force layout, correctness and cost
         run: node tests/layout_test.mjs
 
@@ -56,7 +58,9 @@ jobs:
 
       # The curl package is optional for a reader, since only the managed
       # model download uses it, but the R suite replaces its fetch function
-      # to test an interrupted download, so the suite needs it installed.
+      # to test the download checks, so the suite needs it installed.
+      # svglite is optional too, and is installed so the figure export is
+      # tested the way most readers will run it.
       - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           packages: |
@@ -72,14 +76,18 @@ jobs:
             any::tibble
             any::readr
             any::jsonlite
+            any::cluster
+            any::graphlayouts
+            any::later
             any::curl
+            any::svglite
 
       - name: Graph math, prose, contrast, and research tier
         run: Rscript tests/run_tests.R
 
       - name: Install the browser test harness
-        # Pinned to the version the suite was last verified against, so a
-        # new jsdom release cannot change results without a change here.
+        # Pinned, so a new jsdom release cannot change results without a
+        # change here.
         run: npm install jsdom@24.1.3
 
       - name: Map renderer under a simulated browser
@@ -103,10 +111,8 @@ jobs:
       - name: Appearance toggle against the served page
         run: node tests/theme_test.mjs /tmp/page.html /tmp/styles.css /tmp/toggle.html
 
-      # This suite existed for three versions without ever being run.
-      # Full screen is the one control in the app that has broken in
-      # three separate releases, which makes an unrun suite for it the
-      # worst place in the repository to leave a gap.
+      # Full screen depends on the browser's own full screen mode and on
+      # the control row the server renders, so it is checked against both.
       - name: Full screen against the served page
         run: |
           node tests/fullscreen_test.mjs /tmp/page.html /tmp/graph.js \

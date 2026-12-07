@@ -12,38 +12,60 @@ important positions in a network.
 The app takes a list of connections between people, calculates common
 network measures, and explains what those measures mean in plain
 English. Everything runs on your computer. No account is required, no
-server is used, and no data leave your machine.
+outside server is used, and no data leave your machine.
 
-![The Explore tab showing a customer referral network of forty people,
-with the reading panel describing its shape, its groups, the people who
-hold it together, and where it is
-fragile.](docs/screenshot-operator.png)
+![The Explore tab showing a customer referral network of forty people
+in eight groups, each group with its own color and shape, beside the
+reading panel giving the network's size, its groups, and the people who
+hold it together.](docs/screenshot-operator.png)
 
 ## What it does
 
-Tessera supports two audiences from one screen:
+Tessera is four tabs over one loaded network:
 
 - **Overview** explains what the app does, shows a worked example, and
   gives the shape of the file it expects, before or after data is loaded
 - **Explore** is a no-code view: interactive network map, plain-language
-  reading panel, people table, and group and relationship exploration
+  reading panel, people table, and group and relationship exploration.
+  The map offers every layout that suits the network (force, stress,
+  Kamada Kawai, groups apart, rings by connections, circle, backbone,
+  tree, and layers by direction) and opens in the one that reads best,
+  chosen by the network's shape and by measuring crossings, distance
+  fit, group separation, and crowding
 - **Research** holds detailed statistics for readers who want to inspect the
   analysis: extended centralities (degree, strength, betweenness, harmonic
   closeness, eigenvector, PageRank, HITS), community detection (Louvain,
   Leiden, Walktrap, fast greedy, Girvan-Newman), global diagnostics
   (density, transitivity, reciprocity, components, diameter, mean
-  distance, mean degree), dyad and triad census, and a runnable igraph
-  script that reproduces the analysis outside the app
+  distance, mean degree), dyad and triad census, core and periphery,
+  structural equivalence positions, a ranking of whose departure would
+  fragment the network most, a comparison of every map layout, and a runnable igraph or tidygraph script
+  that reproduces the analysis outside the app and draws every view of
+  the map in either dialect
 - **Statistics** tests whether what the other tabs describe is more
   than network size and density alone would produce, using conditional
   uniform graph tests and a permutation test for group crossing (see
   [How it works](#how-it-works))
 
-Both tabs use the same loaded network, so moving between them does not 
-require reloading data. 
+Across the tabs:
 
-Every table, including people and statistics 
-results, opens with a search box, sortable headings, and paging.
+- **People attributes.** A second file describing each person, such as
+  team, site, or role, lets the map be colored by any of its columns,
+  reports how much each category keeps to itself and how closely the
+  groups in the ties follow it, and counts the Gould and Fernandez
+  brokerage roles between categories
+- **What if someone leaves.** Take one or more people out and see who
+  would be cut off, how many pairs could no longer reach each other, and
+  how much longer routes would become
+- **Files from other programs.** Tab or semicolon separated tie lists,
+  who by whom matrices, and GraphML, GML, and Pajek network files
+- **Publication figures** as PNG, SVG, or PDF at journal column widths
+
+All four tabs use the same loaded network, so moving between them does
+not require reloading data.
+
+Every table, including people and statistics results, opens with a
+search box, sortable headings, and paging.
 
 ## Requirements
 
@@ -54,11 +76,18 @@ Install the required packages:
 ```r
 install.packages(c(
   "shiny", "bslib", "igraph", "tidygraph", "ggraph", "ggplot2",
-  "dplyr", "tidyr", "purrr", "tibble", "readr", "jsonlite"
+  "dplyr", "tidyr", "purrr", "tibble", "readr", "jsonlite", "cluster",
+  "graphlayouts", "later"
 ))
 
 # Optional, only for the local model connection
 install.packages("curl")
+
+# Optional, for the best SVG figures
+install.packages("svglite")
+
+# Optional, adds the backbone layout for dense networks
+install.packages("oaqc")
 ```
 
 ## Install
@@ -70,26 +99,36 @@ shiny::runApp("path/to/tessera")
 ```
 
 The app opens ready for your own data, with a walkthrough on first
-launch and two built-in samples available.
+launch and four built-in samples available.
 
 ## Using Tessera
+
+![The Overview tab: a short welcome with buttons to try a sample
+network or load a file, three numbered steps from a list of ties to a
+map and its reading, and a worked example of seven people with the
+sentence Tessera would write about them.](docs/screenshot-overview.png)
 
 A typical workflow:
 
 1. Upload a network file containing connections between people.
-2. Explore the network map and identify groups or important
-   connections.
-3. Review the plain-language reading panel.
-4. Open the Research tab for detailed network statistics.
-5. Export an R script that reproduces the analysis.
+2. Optionally add a people file describing who each person is.
+3. Explore the network map and identify groups or important
+   connections, coloring it by the groups in the ties, by core and
+   periphery, by position, or by any column of the people file.
+4. Review the plain-language reading panel.
+5. Choose a person and ask what would happen if they left.
+6. Open the Research tab for detailed network statistics.
+7. Export a figure, the tables, or an R script that reproduces the
+   analysis.
 
 ### Saving your work
 
 The Save control beside the network menu writes a session file holding
 the ties themselves along with how you were looking at them: the sizing
 measure, the labels, the sort order, the tie strength filter, the color
-setting, the community algorithm, and any selected person. Resume reads
-one back. The file is plain JSON, so it can be opened in any editor, and
+setting, the community algorithm, what the map is colored by, anyone
+taken out in a what if, the people file if there is one, and any
+selected person. Resume reads one back. The file is plain JSON, so it can be opened in any editor, and
 it carries its own copy of the ties, which means resuming does not
 depend on the original spreadsheet still being where it was.
 
@@ -121,6 +160,33 @@ A sample file is available at:
 data/sample_ties.csv
 ```
 
+The same ties can arrive tab or semicolon separated, or as a who by whom
+matrix with the names down the first column and across the top, the
+shape UCINET and spreadsheets export. A matrix that mirrors itself is
+read without direction, and any other matrix is read from row to column.
+GraphML, GML, and Pajek (`.net`) files from other programs are read too,
+up to 20 MB.
+
+### People file
+
+Optional. One row per person, with the name exactly as the tie list
+writes it in the first column and anything you know about the person in
+the rest:
+
+```csv
+name,team,site
+Maya,Design,Studio
+Tom,Sales,Remote
+Ines,Sales,Studio
+```
+
+A column can group the map when it takes between two and thirty five
+values among the people in the network. A column with a different value
+for nearly everyone, such as an email address, is set aside. People the
+file does not describe are shown as Not recorded and left out of the
+measures that compare categories. Properties recorded inside a GraphML
+or GML file are used the same way.
+
 ## Local model
 
 The local model is optional.
@@ -150,10 +216,13 @@ over the one command that installs it. Tessera runs nothing on your
 behalf in this route.
 
 Managed downloads the Ollama release into a folder belonging to this app
-and runs it from there. Nothing is installed into the system, and
-deleting that folder undoes all of it. Windows is offered the guided
-route only, because the vendor ships an installer there rather than an
-archive.
+and runs it from there, keeping its models in the same folder. Nothing
+is installed into the system, and deleting that folder undoes all of
+it. The download, about 200 MB on macOS and 1.7 GB on Linux, is checked
+against the SHA-256 checksum the vendor publishes with the release
+before it is opened, and a mismatch installs nothing. The Linux archive
+is zstd compressed, so the `zstd` program needs to be present. Windows
+is offered the guided route.
 
 Either way, once a runtime exists, models can be downloaded from inside
 the app. A separate control checks the machine, after saying what it
@@ -183,16 +252,39 @@ color vision simulation that palette is built for. The suite fails the
 build rather than warning, and it also compares the exported figure's
 copy of the palettes against the stylesheet, so the two cannot drift.
 
-The first run of that suite found ninety three measurements below
-threshold in colors a comment claimed had been checked. That is the
-reason the check is a test rather than a comment.
+The check is a test rather than a comment because a comment cannot fail
+when a color changes.
 
 ## How it works
 
 The interactive map lets you explore relationships directly.
 
-Nodes can be dragged, and connections follow. The view adjusts when the
-network loads, and full-screen mode provides more space for exploration.
+Every layout that suits the network is computed when it loads, so
+switching between them happens in the browser at once rather than
+waiting on the server. The shape of the network rules some choices in or
+out: a tree is drawn as a tree, and ties that all run one way are drawn
+in layers. The rest are scored on four things that decide how readable
+a network drawing is: how many ties cross, how closely distances on the
+map follow the steps between people, how cleanly the groups separate,
+and how many people sit on top of someone else. The lowest combined
+score opens first, and the Research tab shows the whole comparison, on
+request for a network of more than three hundred people.
+
+![The Map layouts card on the Research tab, naming Kamada Kawai as the
+recommendation for a product studio of fifty eight people and comparing
+six layouts on crossings per tie, distance error, group separation,
+crowding, and the combined score.](docs/screenshot-layouts.png)
+
+Nodes can be dragged, and with springs on, which is the default, the
+people tied to a dragged person follow on springs and the pull fades a
+few ties out. Let go and the person stays where they were dropped while
+everyone else springs back into place and comes to rest. Only the people
+actually moving are computed and redrawn, so a drag costs about the same
+on five thousand people as on fifty. The springs control on the map turns
+this off, and it starts off for anyone who has asked their system for
+reduced motion. The map pans by dragging empty space, and a flick keeps
+it gliding to a stop. The view adjusts when the network loads, and
+full-screen mode provides more space for exploration.
 
 A live layout can be switched on from the map controls. It hands the
 arrangement to a force simulation, so a node pulled out of a knot takes
@@ -247,12 +339,66 @@ any measure the run declined to make is listed with the reason. If a
 local model is set up, results can be requested in plain words, as a
 methods-and-results paragraph, or as a reviewer's cautions.
 
+### People, positions, and departures
+
+With a people file, the Research tab reports for each property the
+Krackhardt and Stern E-I index, Newman's nominal assortativity, and
+agreement between the property and the groups found in the ties
+(adjusted Rand index and normalized mutual information). Ties to people
+the file does not describe are left out of all of these and counted.
+Brokerage roles follow Gould and Fernandez (1989): each two step path
+whose ends are not tied to each other is counted for the person in the
+middle as coordinator, consultant, representative, gatekeeper, or
+liaison, depending on which of the three share a category. Without
+direction, representative and gatekeeper cannot be told apart and are
+counted together. The Statistics tab can run its E-I permutation test on
+a property instead of on the detected groups.
+
+Core and periphery follows Borgatti and Everett (1999): every cut point
+along the degree order is scored by the correlation between the network
+and an ideal core of mutual ties beside a periphery with none, and
+single moves across the boundary are then tried until none improves the
+fit. Positions follow structural equivalence: each person's row of ties
+is correlated with everyone else's, people are clustered on those
+correlations by average linkage, and the number of positions is the one
+with the highest average silhouette.
+
+The what if removes the chosen people and measures the rest:
+fragmentation, the share of pairs who cannot reach each other at all,
+after Borgatti (2006), the people who lose every route to the main
+piece, and the mean distance among those still connected. The key
+player ranking removes each person in turn, and the set of three is
+chosen greedily, so it is a good set rather than one proven to be best.
+
+### What Tessera leaves out
+
+Some methods are deliberately not offered. Exponential random graph
+models and latent space models need specification decisions that belong
+to the analyst, and a tool that made them silently would hide the most
+important choices in the analysis. QAP correlation compares two
+networks, and Tessera holds one. The small world sigma needs an ensemble
+of random graphs and is easy to over read, so the Statistics tab reports
+the two Watts and Strogatz ratios instead and says which half holds.
+
 ## Help
 
 A Help screen opens from the header. It is a list of questions with
 every answer closed, grouped by the situation rather than by the part of
 the app: getting started, reading the map, going further, keeping your
-work, the optional model, and when something is wrong.
+work, the optional model, and when something is wrong. It closes with
+the version, the license, and a link to the newest release.
+
+Answers about a part of the screen end with a Show me button. It closes
+Help, switches to the right tab, and walks through each part in turn: a
+blue ringed oval closes in on the part, a pointer glides to it, and a
+card says what it does, with Back, Next, and Done. Escape ends the walk
+at any step, and with reduced motion turned on in the system, the walk
+appears in place without movement.
+
+![Show me pointing at the Layout menu on the Explore tab: the window is
+dimmed except for a clear oval around the menu, ringed in blue, with a
+pointer on the menu and a card reading Step 1 of 2, Layout, explaining
+that the recommended layout comes first.](docs/screenshot-show-me.png)
 
 ## For developers
 
@@ -323,6 +469,10 @@ The test suites cover:
 - Both dialects of the reproducible script
 - Generated explanations
 - Research statistics, including structural holes and group crossing
+- File formats, including hostile GraphML
+- People attributes and brokerage roles against hand counted cases
+- Removal, fragmentation, core and periphery, and positions
+- The runtime download checks: checksum, archive names, and links
 - Every color token in all ten theme and palette states
 - The house writing standard across every file
 - Live server behavior
@@ -346,15 +496,18 @@ GitHub needs to generate a citation.
 
 Version history is available in `NEWS.md`.
 
-Pushing a version tag publishes a release automatically. Release
-information combines the stable overview, installation instructions,
-highlights, and license information with the matching version entry.
+Pushing a version tag creates a draft release, which is published by
+hand after a look. Before drafting anything, the workflow runs the
+writing, palette, and release note gates and checks that the tag
+matches the version in `DESCRIPTION` and `R/info.R`. The release notes
+combine the stable overview, installation instructions, highlights, and
+license information with the matching version entry.
 
 Example:
 
 ```bash
-git tag -a v0.11.0 -m "Tessera 0.11.0"
-git push origin v0.11.0
+git tag -a v1.0.0 -m "Tessera 1.0.0"
+git push --follow-tags
 ```
 
 Every push and pull request runs the test suites through GitHub Actions.

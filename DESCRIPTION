@@ -1,24 +1,31 @@
 Package: tessera
 Title: Social Network Analysis Dashboard
-Version: 0.25.1
+Version: 1.0.0
 Authors@R: 
     person("Abhik", "Roy", role = c("aut", "cre"))
-Description: A Shiny application for social network analysis. Turns an
-    edge list into an interactive map with a plain language reading
-    panel for general readers, and a research tier with extended
-    centralities, a choice of community detection algorithms, global
-    diagnostics, dyad and triad census, and reproducible script export.
-    A statistics tier compares the observed network against random
-    networks under two null models. All computation is local.
+Description: A Shiny application for social network analysis. Turns a
+    tie list, a matrix, or a GraphML, GML, or Pajek file into an
+    interactive map with a plain language reading panel for general
+    readers, and a research tier with extended centralities, a choice of
+    community detection algorithms, global diagnostics, dyad and triad
+    census, people attributes with Gould and Fernandez brokerage roles,
+    core and periphery, structural equivalence positions, a removal
+    simulator with key player ranking, publication figures, and
+    reproducible script export. A statistics tier compares the observed
+    network against random networks under two null models. All
+    computation is local.
 License: file LICENSE.md
 Encoding: UTF-8
 Imports:
     bslib,
+    cluster,
     dplyr,
     ggplot2,
     ggraph,
+    graphlayouts,
     igraph,
     jsonlite,
+    later,
     purrr,
     readr,
     shiny,
@@ -27,4 +34,6 @@ Imports:
     tidyr
 Suggests:
     curl,
-    parallel
+    oaqc,
+    parallel,
+    svglite

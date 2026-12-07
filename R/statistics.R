@@ -144,8 +144,8 @@ cug_summary <- function(observed, null_values) {
 }
 
 # The smaller of the two one sided proportions, or NA when the test did
-# not run. Pulled out because four places wanted it and each of them
-# wrote its own guard.
+# not run. One function, so the guard is written once for every place
+# that needs it.
 cug_p <- function(summary) {
   p <- suppressWarnings(min(summary$p_greater, summary$p_less,
                             na.rm = TRUE))
@@ -443,8 +443,8 @@ ei_permutation <- function(gi, membership, reps) {
 }
 
 # The largest connected piece of a graph, or NULL when there is nothing
-# to take. Four measures wanted this and three of them called
-# decompose() twice apiece to get it.
+# to take. Several measures need it, and taking it once here is cheaper
+# than decomposing the graph again in each of them.
 giant_piece <- function(gi) {
   if (vcount(gi) == 0) return(NULL)
   comp <- components(gi, mode = "weak")

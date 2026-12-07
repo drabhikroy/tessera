@@ -1,13 +1,186 @@
-# Tessera (development version)
+# Tessera 1.0.0
+
+The first full release. Tessera turns a list of who works with whom into
+a map you can read, says in plain sentences what the map shows, and
+holds the full statistics underneath for anyone who needs them. This
+release adds the questions people most often bring to a network once
+they have seen it: whether the groups are the teams, who carries
+information between teams, and what would break if someone left.
+
+## New
+
+- **People attributes.** Load a second file describing each person,
+  such as team, site, or role, and color the map by any of its columns.
+  The Research tab reports how much each category keeps to itself (the
+  Krackhardt and Stern E-I index and Newman's nominal assortativity),
+  how closely the groups found in the ties follow the categories
+  (adjusted Rand index and normalized mutual information), and who is
+  tied to whom across categories. The Statistics tab can run its
+  permutation test on a property instead of on the detected groups. The
+  product studio sample carries team and site, and the two directed
+  samples carry seniority.
+- **Brokerage roles.** With a people file, every person's Gould and
+  Fernandez roles are counted: coordinator, consultant, representative,
+  gatekeeper, and liaison, with direction when the network has it.
+- **What if someone leaves.** Choose a person and press What if they
+  left. They fade on the map, their ties drop out, and anyone who would
+  be cut off from the rest of the network is ringed and named. The
+  panel reports how many pairs could still reach each other and how much
+  longer routes would become. Try several people at once and bring
+  anyone back. The Research tab ranks everyone by how much their
+  departure alone would fragment the network, after Borgatti's key
+  player work, and offers the three departures that would cost the most
+  together.
+- **Core and periphery, and positions.** The Research tab finds the
+  best split into a densely tied core and a loosely tied periphery
+  (Borgatti and Everett), and groups people into structural equivalence
+  positions by how alike their ties are. Both can color the map.
+- **More file formats.** Tab and semicolon separated tie lists, who by
+  whom matrices as UCINET and spreadsheets export them, and GraphML,
+  GML, and Pajek network files. Properties recorded in a network file
+  come along as a people file would.
+- **Publication figures.** The map figure downloads as PNG, SVG, or
+  PDF, at single column, one and a half column, double column, or slide
+  width, with type and marks scaled to the width. It follows the map's
+  palette and whatever the map is colored by.
+- **Layouts, and the best one chosen for you.** The map can be drawn in
+  any layout that suits the network: force with groups drawn together,
+  stress, Kamada Kawai, groups apart, rings by connections, circle by
+  group, backbone (where the oaqc package is installed), tree, and
+  layers by direction. Choose one from Layout, or step through them
+  with the new button on the map; people glide to their new places and
+  the selection, zoom, coloring, and any what if stay put. Switching is
+  immediate: every layout is finished ahead of time and held in the
+  browser, a network of up to 300 people arrives with all of them, and a
+  larger one receives the rest in the background within a second or two
+  of the map appearing. The map
+  opens in a recommended layout. A network with no loops gets a tree
+  and one way ties with no cycles get layers; otherwise every layout
+  is drawn and measured on crossings, distance fit (normalized stress),
+  group separation, and crowding, and the best balance wins. The
+  Research tab shows the comparison, says why the winner won, and
+  exports it, and for networks over 300 people, which open without
+  waiting, runs it on request. The downloaded figure, the archive, the
+  session file, and both R scripts follow the layout on screen.
+- **Springs.** Drag a person and the people tied to them follow on
+  springs, the pull fading a few ties out; let go and the person stays
+  where they were dropped while the rest spring back and settle, with a
+  little overshoot. Only the people actually moving are computed and
+  redrawn, so a drag in a network of five thousand moves a few hundred
+  people at about a millisecond and a half a frame. A springs button on
+  the map turns it off, and it starts off for readers who ask their
+  system for reduced motion. Panning the map carries momentum, so a flick
+  glides to a stop.
+- **A calmer Overview.** The first screen now says what Tessera does in
+  one sentence and offers two ways in, a sample network or your own
+  file, followed by three short steps and a small worked example. The
+  file format, the full list of features, and where data goes are folded
+  into sections that open in place.
+- **Every map in both dialects.** The reproducible script now draws
+  each view the map offers, in igraph and in tidygraph and ggraph: the
+  groups found in the ties, core and periphery, positions, a property
+  from the people file, and who is cut off when people leave. It
+  follows what is on screen (the algorithm, the sizing, the palette,
+  the coloring, and anyone taken out), draws the current view last, and
+  keeps people in the same place from one map to the next. The
+  groupings are written out as plain functions both dialects share, so
+  a reader can check the method and the two scripts cannot disagree.
+- **Show me in Help.** Answers about a part of the screen end with a
+  Show me button that closes Help, switches to the right tab, and walks
+  through each part in turn: a blue ringed oval closes in on the part, a
+  pointer glides to it and shows a press where the part is something to
+  press, and a card says what it does, with Back, Next, and Done. Escape
+  ends the walk at any step, and reduced motion shows each step in place.
+- Session files carry the people file, the coloring, and any what if, so
+  resuming puts all of it back. The Everything archive gains the people
+  file, brokerage roles, core and position membership, the key player
+  ranking, and an SVG of the map.
+
+## Security
+
+- The managed runtime download is checked against the SHA-256 checksum
+  the vendor publishes with each release before it is opened, and a
+  mismatch deletes it unopened. The names inside the archive are checked
+  before unpacking, and every link inside is checked after, so nothing
+  can land outside the app's own folder.
+- A managed runtime keeps its models inside the app's own folder, so
+  Remove the runtime removes everything it downloaded.
+- Only http and https addresses are used for the local model, and saved
+  preferences are checked for the shape each one must have before use.
+- When Tessera is reached from another machine, it refuses to download,
+  start, or remove anything, or to read the hardware, on the computer
+  serving it.
+- Exported tables write any cell beginning with an equals sign, plus,
+  minus, or at sign with a leading apostrophe, so a name from a loaded
+  file cannot run as a spreadsheet formula.
+- GraphML files that declare their own entities are refused unread.
+- The release workflow runs the writing, palette, and release notes
+  gates, checks that the tag matches the version in the app, and starts
+  only from a plain version tag.
 
 ## Changed
 
+- The managed runtime on Linux follows the vendor's current packaging
+  (zstd compressed archives), and the setup screen states the real
+  download size for each system.
+- Layouts are much faster to make. The step that separates overlapping
+  people finds every close pair at once on a grid rather than walking
+  through people one by one, which is ten to fifty times faster and
+  leaves fewer overlaps. Stress uses sparse stress past 600 people,
+  rings use a new radial method that runs in a fraction of a second at
+  any size, the force layout uses igraph's grid past 300 people, and a
+  person moves on screen by one attribute rather than six, so moving
+  two thousand people takes one frame of script.
+- Marking ties between groups follows whatever the map is colored by,
+  and the choice of marked ties survives a change of sizing or coloring.
+- Help gains sections on file formats, people files, coloring, the what
+  if, brokerage roles, and core and positions, and closes with the
+  license, the version, and a link to the newest release. The
+  walkthrough gains two slides, on people files and on the what if.
 - American spelling throughout, including the internal `center()`
-  helper, which was spelled the British way.
-- The writing gate, `tests/standards_test.mjs`, runs the shared house
-  standards from `house-standards/`, the copy every app in the portfolio
-  carries, with this app's settings in `standards.config.json`, in place
-  of its own word list. The comment floor stays with Tessera.
+  helper.
+- The writing gate runs the shared house standards from
+  `house-standards/`, with this app's settings in
+  `standards.config.json`. The comment floor stays with Tessera.
+
+## Fixed
+
+- Sections that open in place, on the Overview and throughout Help, did
+  not open. The listener for the person buttons in the reading panel
+  looked for a button around every click and, finding none, canceled
+  the click anyway. It now acts only on a click that lands on one of
+  its buttons, and every other click keeps its ordinary effect.
+- Clicking a person chose them and, in the same moment, unchose them:
+  the click went on to the map behind, where a click clears the choice.
+  The reading panel flicked to the person and straight back. A click on a
+  person now chooses them and they stay chosen.
+- The reading panel no longer shrinks and grows back when it changes. The
+  route finder, the model controls, and the caveat had been rebuilt with
+  every change and filled a moment later, and the local model was asked
+  for its status on every click.
+- The walkthrough no longer dims and brightens between slides. It had
+  closed and reopened its dialog on every press; the slides now change
+  inside one dialog, with a short cross fade, and the arrow keys step
+  through them. Skipping it now counts as having seen it.
+- Primary buttons, such as Start in the walkthrough, had lost their fill
+  to a rule meant for ordinary buttons, so a page's main action looked
+  like every other button. They have it back.
+- A script exported with Leiden chosen stopped with an error in the
+  igraph dialect and found different groups from the app in the tidy
+  one, because both libraries default Leiden to a different objective.
+  Both now ask for modularity, as the app does.
+- In a session with purrr attached, as `library(tidyverse)` does, the
+  igraph script called purrr's `simplify()` instead of igraph's, left
+  returned ties as two ties, and stopped with fast greedy or found other
+  groups with Girvan Newman. It now names igraph's in full.
+- The tidy script set its seed before the measures rather than just
+  before the grouping, so on some networks its Louvain groups differed
+  from the app's.
+- The PNG of the map in the Everything archive ignored the coloring,
+  while the SVG beside it followed it. Both follow it now.
+- Every script, with every algorithm, on an undirected and a directed
+  sample, is now run in the test suite and compared person by person
+  with the app, along with names built to break out of the script.
 
 # Tessera 0.25.1
 

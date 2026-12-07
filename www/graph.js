@@ -16,6 +16,9 @@
     depth: 1,            /* spotlight reach in steps */
     selected: null,      /* node id or null */
     groupFocus: null,    /* group number or null */
+    shownProperty: null, /* the people file property the map is colored by */
+    tieMarks: "none",    /* which ties are marked: none, bridges, crossing */
+    whatIf: { removed: [], stranded: [] },  /* the current what if */
     reach: {},           /* ids within depth steps of the selection */
     neighbors: {},       /* adjacency list, built once per dataset */
     index: {},           /* id to node lookup, built with the adjacency */
@@ -29,8 +32,24 @@
     simCap: null,        /* largest network live layout is offered for */
     home: null,          /* the coordinates the server sent, for Settle */
     held: {},            /* nodes a reader has pinned in place, by id */
-    spread: 1            /* how far apart the live layout holds people */
+    spread: 1,           /* how far apart the live layout holds people */
+    springs: null,       /* the springs under a drag, while they move */
+    springFrame: null,   /* their pending animation frame, or null */
+    springOrder: null,   /* node id to the springs' index */
+    panGlide: null,      /* the pending frame of a flicked pan, or null */
+    panMoved: false      /* whether the last press on the map moved it */
   };
+
+  /* Springs are on unless the reader has turned them off here before,
+     or has asked their system for reduced motion, in which case a drag
+     moves only the person dragged, as it always did. */
+  function springsWanted() {
+    var saved = null;
+    try { saved = window.localStorage.getItem("tessera-springs"); } catch (e) {}
+    if (saved === "on") return true;
+    if (saved === "off") return false;
+    return !reducedMotion;
+  }
 
   var WORLD = 1000;      /* layout coordinates scale to this square */
   var PAD = 70;
@@ -73,6 +92,18 @@
       variant: Math.floor(i / N_SHAPES) % N_VARIANTS,
       color:   (i % N_COLORS) + 1
     };
+  }
+
+  /* The grouping the map is drawn in. By default that is the group the
+     ties fell into; when the reader colors by a property from a people
+     file, each person carries that category instead, and the shape,
+     color, focus, and spoken description all follow it. */
+  function shownGroup(node) {
+    return node.shown === undefined ? node.group : node.shown;
+  }
+  function shownName(node) {
+    if (node.shown === undefined) return "group " + node.group;
+    return state.shownProperty + " " + node.shownLabel;
   }
 
   /* All coordinates are absolute around the given center. Returning
@@ -247,7 +278,7 @@
 
   function nodeVisibleInFocus(node) {
     if (state.selected !== null) return !!state.reach[node.id];
-    if (state.groupFocus !== null) return node.group === state.groupFocus;
+    if (state.groupFocus !== null) return shownGroup(node) === state.groupFocus;
     return true;
   }
 
@@ -262,6 +293,25 @@
       el.classList.remove("on-route");
     });
     updateLabels();
+  }
+
+  function applyWhatIf() {
+    if (!state.svg || !state.layerNodes) return;
+    var gone = {}, cut = {};
+    (state.whatIf.removed || []).forEach(function (id) { gone[Number(id)] = true; });
+    (state.whatIf.stranded || []).forEach(function (id) { cut[Number(id)] = true; });
+    var any = Object.keys(gone).length > 0;
+    state.svg.classList.toggle("what-if", any);
+    state.layerNodes.querySelectorAll(".node").forEach(function (el) {
+      var id = Number(el.getAttribute("data-id"));
+      el.classList.toggle("gone", gone[id] === true);
+      el.classList.toggle("stranded", cut[id] === true);
+    });
+    state.layerEdges.querySelectorAll("path").forEach(function (el) {
+      var a = Number(el.getAttribute("data-from"));
+      var b = Number(el.getAttribute("data-to"));
+      el.classList.toggle("gone", gone[a] === true || gone[b] === true);
+    });
   }
 
   function applyDimming() {
@@ -281,7 +331,8 @@
       if (state.selected !== null) {
         keep = a.id === state.selected || b.id === state.selected;
       } else if (state.groupFocus !== null) {
-        keep = a.group === state.groupFocus && b.group === state.groupFocus;
+        keep = shownGroup(a) === state.groupFocus &&
+          shownGroup(b) === state.groupFocus;
       } else {
         keep = true;
       }
@@ -294,7 +345,7 @@
      by default, everyone on request, and always the spotlight party. */
   function labelWanted(node, keyIds) {
     if (state.selected !== null) return !!state.reach[node.id];
-    if (state.groupFocus !== null) return node.group === state.groupFocus;
+    if (state.groupFocus !== null) return shownGroup(node) === state.groupFocus;
     if (state.labelMode === "all") return true;
     if (state.labelMode === "none") return false;
     return !!keyIds[node.id];
@@ -348,7 +399,7 @@
     var name = document.createElement("strong");
     name.textContent = node.label;
     var line = document.createElement("span");
-    line.textContent = node.degree + " direct ties, group " + node.group +
+    line.textContent = node.degree + " direct ties, " + shownName(node) +
       (node.is_cut ? ", single point of failure" : "");
     t.appendChild(name);
     t.appendChild(line);
@@ -365,23 +416,31 @@
      built is a node that draws wrong for one frame. */
   function buildNode(node) {
     var g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    var gl = glyphFor(node.group);
+    var gl = glyphFor(shownGroup(node));
     /* Three classes carry the three visual channels: the real group for
        filtering, the color slot, and the fill variant. */
-    g.setAttribute("class", "node group-" + node.group +
+    g.setAttribute("class", "node group-" + shownGroup(node) +
       " color-" + gl.color + " var-" + gl.variant +
       (node.is_cut ? " cut" : ""));
     g.setAttribute("data-id", node.id);
     var cx = px(node), cy = py(node);
     var r = radiusFor(node);
 
-    var d = shapePath(gl.shape, r, cx, cy);
+    /* Everything that makes up a person is drawn around the point
+       (0, 0), and the group is moved to where the person sits with one
+       transform. Moving someone is then one attribute rather than one
+       for each of their shape, pip, ring, and name, which is what lets a
+       change of layout move two thousand people inside a single frame.
+       The shapes themselves never change when a person moves, so they
+       are built once here and not again. */
+    g.setAttribute("transform", placeAt(cx, cy));
+    var d = shapePath(gl.shape, r, 0, 0);
     var mark;
     if (d === null) {
       mark = document.createElementNS("http://www.w3.org/2000/svg", "circle");
       mark.setAttribute("r", r);
-      mark.setAttribute("cx", cx);
-      mark.setAttribute("cy", cy);
+      mark.setAttribute("cx", 0);
+      mark.setAttribute("cy", 0);
     } else {
       mark = document.createElementNS("http://www.w3.org/2000/svg", "path");
       mark.setAttribute("d", d);
@@ -396,8 +455,8 @@
                                          "circle");
       pip.setAttribute("class", "pip");
       pip.setAttribute("r", Math.max(r * 0.3, 2.5));
-      pip.setAttribute("cx", cx);
-      pip.setAttribute("cy", cy);
+      pip.setAttribute("cx", 0);
+      pip.setAttribute("cy", 0);
       g.appendChild(pip);
     }
 
@@ -407,8 +466,8 @@
       var ring = document.createElementNS("http://www.w3.org/2000/svg", "circle");
       ring.setAttribute("class", "cut-ring");
       ring.setAttribute("r", r + 7);
-      ring.setAttribute("cx", cx);
-      ring.setAttribute("cy", cy);
+      ring.setAttribute("cx", 0);
+      ring.setAttribute("cy", 0);
       g.appendChild(ring);
     }
 
@@ -416,8 +475,8 @@
        cluster spreads its names vertically instead of overlapping them
        in one horizontal band. */
     var label = document.createElementNS("http://www.w3.org/2000/svg", "text");
-    label.setAttribute("x", cx);
-    label.setAttribute("y", cy + r + 17);
+    label.setAttribute("x", 0);
+    label.setAttribute("y", r + 17);
     label.setAttribute("class", "node-label");
     label.textContent = node.label;
     g.appendChild(label);
@@ -427,7 +486,7 @@
     g.setAttribute("tabindex", "0");
     g.setAttribute("role", "button");
     g.setAttribute("aria-label", node.label + ", " + node.degree +
-      " direct ties, group " + node.group +
+      " direct ties, " + shownName(node) +
       (node.is_cut ? ", single point of failure" : "") +
       ". Press Enter to focus the map on this person.");
 
@@ -447,23 +506,40 @@
       if (!moved &&
           Math.hypot(p.x - down.x, p.y - down.y) < 5) return;
       moved = true;
+      /* With springs on, the people tied to this one follow it (see
+         springDrag). The springs are handed the move before the person
+         is moved here, because they take everyone's place from where
+         they stand when the springs are built, and a person already
+         moved would have no stretch in their ties to pull with. */
+      if (!state.sim && springDrag(node, p)) return;
       node._x = p.x;
       node._y = p.y;
       /* While the live layout is running, a node being held is pinned
          rather than merely moved, so the forces treat it as fixed and
          everything attached to it follows the hand instead of fighting
          it back toward where it was. */
-      pinDragged(node, true);
+      if (state.sim) pinDragged(node, true);
       redrawNode(node);
     });
     g.addEventListener("pointerup", function (ev) {
       g.releasePointerCapture(ev.pointerId);
       if (!moved) {
         select(state.selected === node.id ? null : node.id);
-      } else {
+      } else if (state.sim) {
         pinDragged(node, false);
+      } else {
+        springRelease(node);
       }
       down = null;
+    });
+    /* The press on a person was already handled when the pointer came
+       up, as a selection or as the end of a drag. The click the browser
+       sends after it must stop here: let through, it reached the map
+       behind the person, where a click means clear the selection, and
+       the person was chosen and unchosen in the same moment, which a
+       reader saw as the panel flicking to them and straight back. */
+    g.addEventListener("click", function (ev) {
+      ev.stopPropagation();
     });
     g.addEventListener("dblclick", function (ev) {
       ev.preventDefault();
@@ -526,21 +602,7 @@
     var g = state.layerNodes.querySelector(
       '.node[data-id="' + node.id + '"]');
     if (!g) return;
-    var cx = node._x, cy = node._y, r = radiusFor(node);
-    var mark = g.querySelector(".mark");
-    var d = shapePath(glyphFor(node.group).shape, r, cx, cy);
-    if (d === null) {
-      mark.setAttribute("cx", cx); mark.setAttribute("cy", cy);
-    } else {
-      mark.setAttribute("d", d);
-    }
-    var pip = g.querySelector(".pip");
-    if (pip) { pip.setAttribute("cx", cx); pip.setAttribute("cy", cy); }
-    var ring = g.querySelector(".cut-ring");
-    if (ring) { ring.setAttribute("cx", cx); ring.setAttribute("cy", cy); }
-    var label = g.querySelector(".node-label");
-    label.setAttribute("x", cx);
-    label.setAttribute("y", cy + r + 17);
+    g.setAttribute("transform", placeAt(node._x, node._y));
     state.layerEdges.querySelectorAll(
       'path[data-from="' + node.id + '"], path[data-to="' + node.id + '"]')
       .forEach(function (p) {
@@ -657,6 +719,9 @@
     } else {
       state.held[id] = true;
     }
+    if (state.springs && state.springOrder[id] !== undefined) {
+      state.springs.fix(state.springOrder[id], Boolean(state.held[id]));
+    }
     if (state.sim) {
       var i = state.sim.order[id];
       if (i !== undefined) {
@@ -725,6 +790,7 @@
 
   function startLiveLayout() {
     if (!liveLayoutAvailable()) return false;
+    stopSprings();
     if (state.home === null) {
       state.home = state.data.nodes.map(function (n) {
         return { x: px(n), y: py(n) };
@@ -743,6 +809,331 @@
       state.simFrame = null;
     }
     state.sim = null;
+    stopSprings();
+  }
+
+  /* Springs.
+
+     The physics is in layout.js (TesseraLayout.springs); this is the
+     part that connects it to the drawing. The springs are built when a
+     drag begins, from wherever everyone is on screen, so they always
+     rest on the arrangement the reader is looking at, whichever layout
+     it came from and however it has been moved since. They stay while
+     anything is still moving, so grabbing someone again mid wobble
+     carries on from where things are, and are dropped once everything
+     is still, since a later drag will build them afresh from the new
+     arrangement. Anything that rearranges the map from outside, such as
+     a new network or a new layout, drops them too, through
+     stopLiveLayout(). */
+  function stopSprings() {
+    if (state.springFrame !== null) {
+      window.cancelAnimationFrame(state.springFrame);
+      state.springFrame = null;
+    }
+    state.springs = null;
+    state.springOrder = null;
+  }
+
+  function buildSprings() {
+    var order = {};
+    var points = state.data.nodes.map(function (n, i) {
+      order[n.id] = i;
+      return { x: px(n), y: py(n) };
+    });
+    var pairs = [];
+    state.data.edges.forEach(function (e) {
+      var a = order[e.from], b = order[e.to];
+      if (a !== undefined && b !== undefined) pairs.push([a, b]);
+    });
+    /* The gap is a node's width on the map, so two people pressed
+       together are kept apart by about the space they take up. */
+    var springs = window.TesseraLayout.springs(points, pairs, { gap: 28 });
+    Object.keys(state.held).forEach(function (id) {
+      if (order[id] !== undefined) springs.fix(order[id], true);
+    });
+    state.springs = springs;
+    state.springOrder = order;
+  }
+
+  /* Moves a dragged person through the springs. Returns false when
+     springs are off or not available, and the caller moves the person
+     on their own as before. */
+  function springDrag(node, p) {
+    if (!springsWanted() || !window.TesseraLayout ||
+        !window.TesseraLayout.springs || !state.data) {
+      return false;
+    }
+    if (!state.springs) {
+      /* The way back to the computed layout should still lead there
+         after people have been dragged around, so the arrangement is
+         remembered before the first drag changes it. */
+      if (state.home === null) {
+        state.home = state.data.nodes.map(function (n) {
+          return { x: px(n), y: py(n) };
+        });
+      }
+      buildSprings();
+    }
+    var i = state.springOrder[node.id];
+    if (i === undefined) return false;
+    state.springs.grab(i);
+    state.springs.move(i, p.x, p.y);
+    /* The person in the hand is drawn at once; the people they pull
+       follow on the next frame. */
+    node._x = p.x;
+    node._y = p.y;
+    redrawSome([node.id]);
+    runSprings();
+    return true;
+  }
+
+  function springRelease(node) {
+    if (!state.springs) return;
+    var i = state.springOrder[node.id];
+    if (i !== undefined) state.springs.release(i);
+    runSprings();
+  }
+
+  /* One frame of the springs: step, copy back the positions of the
+     people who moved, and redraw only them and their ties. */
+  function springFrame() {
+    state.springFrame = null;
+    var springs = state.springs;
+    if (!springs) return;
+    var moved = springs.step();
+    var nodes = state.data.nodes;
+    var ids = [];
+    for (var k = 0; k < moved.length; k += 1) {
+      var n = nodes[moved[k]];
+      n._x = springs.x[moved[k]];
+      n._y = springs.y[moved[k]];
+      ids.push(n.id);
+    }
+    redrawSome(ids);
+    if (springs.atRest) {
+      state.springs = null;
+      state.springOrder = null;
+      return;
+    }
+    state.springFrame = window.requestAnimationFrame(springFrame);
+  }
+
+  function runSprings() {
+    if (state.springFrame !== null) return;
+    if (typeof window.requestAnimationFrame !== "function") {
+      /* No frames to wait for, as in a test without a browser: settle
+         at once, a frame's worth at a time. */
+      for (var k = 0; k < 600 && state.springs && !state.springs.atRest; k += 1) {
+        springFrame();
+      }
+      return;
+    }
+    state.springFrame = window.requestAnimationFrame(springFrame);
+  }
+
+  /* Layouts arrive as arrays of coordinates, except that a network of
+     one person serializes each as a bare number, so both are read as
+     arrays. A layout for a different number of people belongs to some
+     other network and is not kept. */
+  function mergeLayouts(incoming) {
+    if (!incoming || typeof incoming !== "object" || !state.data) return;
+    if (!state.layouts) state.layouts = {};
+    var count = state.data.nodes.length;
+    Object.keys(incoming).forEach(function (key) {
+      var spec = incoming[key];
+      if (!spec) return;
+      var x = [].concat(spec.x), y = [].concat(spec.y);
+      if (x.length === count && y.length === count) {
+        state.layouts[key] = { x: x, y: y };
+      }
+    });
+  }
+
+  /* The layout a menu value stands for. "auto" is the recommendation,
+     which the server names when it sends the graph. */
+  function layoutKey(value) {
+    if (value === "auto" && state.layoutMeta) return state.layoutMeta.recommended;
+    return value;
+  }
+
+  function layoutInfo(key) {
+    var info = state.layoutMeta && state.layoutMeta.info;
+    if (!info) return null;
+    info = [].concat(info);
+    for (var i = 0; i < info.length; i++) {
+      if (info[i].key === key) return info[i];
+    }
+    return null;
+  }
+
+  /* Moves the map to a layout the browser already holds, at once, and
+     names it. Returns false when the layout has not arrived yet, in
+     which case the server, which hears about the choice through the
+     menu, sends the positions itself once it has made them. */
+  function applyLayout(value) {
+    var key = layoutKey(value);
+    var coords = state.layouts && state.layouts[key];
+    announceLayout(value, key);
+    if (!coords) return false;
+    moveToLayout(coords);
+    return true;
+  }
+
+  /* A short caption on the map naming the layout just chosen, and the
+     one line about what it shows. It is a live region, so a screen
+     reader says it too, and it fades on its own after a few seconds. */
+  var captionTimer = null;
+  function announceLayout(value, key) {
+    var host = document.getElementById("map-host");
+    var info = layoutInfo(key);
+    if (!host || !info) return;
+    var caption = host.querySelector(".map-layout-caption");
+    if (!caption) {
+      caption = document.createElement("div");
+      caption.className = "map-layout-caption";
+      caption.setAttribute("role", "status");
+      caption.setAttribute("aria-live", "polite");
+      host.appendChild(caption);
+    }
+    caption.textContent = (value === "auto" ? "Recommended: " : "") +
+      info.label + ". " + info.about;
+    caption.classList.add("shown");
+    if (captionTimer !== null) window.clearTimeout(captionTimer);
+    captionTimer = window.setTimeout(function () {
+      caption.classList.remove("shown");
+      captionTimer = null;
+    }, 3500);
+  }
+
+  /* The next layout in the menu, for the button on the map. The cycle
+     holds each layout once: the recommendation appears as "Recommended"
+     and is skipped under its own name, since stepping from one to the
+     other would move nobody. Setting the menu and raising its change
+     event tells the server, the same as choosing from the menu. */
+  function stepLayout() {
+    var menu = document.getElementById("layout_choice");
+    if (!menu || !menu.options || menu.options.length === 0) return;
+    var best = state.layoutMeta && state.layoutMeta.recommended;
+    var cycle = ["auto"];
+    for (var i = 0; i < menu.options.length; i++) {
+      var v = menu.options[i].value;
+      if (v !== "auto" && v !== best) cycle.push(v);
+    }
+    var now = menu.value === best ? "auto" : menu.value;
+    var at = cycle.indexOf(now);
+    menu.value = cycle[(at + 1) % cycle.length];
+    chooseLayout(menu.value);
+  }
+
+  /* A layout chosen here moves the map at once. The server still has to
+     know, for the figure, the script, and a saved session, but it does
+     not have to know at once. Telling it straight away made Shiny check
+     every conditional panel on the page when the reply came back, about
+     fifty milliseconds landing in the middle of the glide. So a change
+     the browser has already made is passed on once changes pause, and
+     a reader stepping through six layouts sends one message rather than
+     six. A layout the browser does not hold yet is passed on at once,
+     because the server has to make it. */
+  var layoutReport = null;
+  function chooseLayout(value) {
+    var moved = applyLayout(value);
+    if (layoutReport !== null) window.clearTimeout(layoutReport);
+    var report = function () {
+      layoutReport = null;
+      if (window.Shiny && Shiny.setInputValue) {
+        Shiny.setInputValue("layout_choice", value);
+      }
+    };
+    if (moved) {
+      layoutReport = window.setTimeout(report, 350);
+    } else {
+      report();
+    }
+  }
+
+  /* Any change to the layout menu moves the map here and now. The
+     listener sits on the document because the menu is redrawn by the
+     server whenever a new network loads, and it listens in the capture
+     phase so it hears the change before Shiny's own handler on the menu
+     does. It stops the change there and reports it through
+     chooseLayout, so a choice from the menu and a press of the button
+     reach the server the same way. */
+  document.addEventListener("change", function (ev) {
+    if (ev.target && ev.target.id === "layout_choice") {
+      ev.stopPropagation();
+      chooseLayout(ev.target.value);
+    }
+  }, true);
+
+  /* The handle of a layout change in progress, so a second change can
+     stop the first rather than have both write positions at once. */
+  var layoutGlide = null;
+
+  function moveToLayout(spec) {
+    if (!state.data || !spec || !spec.x || !spec.y) return;
+    var nodes = state.data.nodes;
+    if (spec.x.length !== nodes.length || spec.y.length !== nodes.length) {
+      return;
+    }
+    var unchanged = nodes.every(function (n, i) {
+      return Math.abs(n.x - spec.x[i]) < 1e-6 &&
+        Math.abs(n.y - spec.y[i]) < 1e-6;
+    });
+    if (unchanged) return;
+    /* A new layout replaces any arrangement made by hand or by the live
+       layout, so both are cleared, and the way back now leads to this
+       layout rather than the one before it. */
+    stopLiveLayout();
+    if (layoutGlide !== null) {
+      window.cancelAnimationFrame(layoutGlide);
+      layoutGlide = null;
+    }
+    state.held = {};
+    state.spread = 1;
+    state.home = null;
+    var from = nodes.map(function (n) { return { x: px(n), y: py(n) }; });
+    nodes.forEach(function (n, i) {
+      n.x = spec.x[i];
+      n.y = spec.y[i];
+      n._x = undefined;
+      n._y = undefined;
+    });
+    var to = nodes.map(function (n) { return { x: px(n), y: py(n) }; });
+    var place = function (t) {
+      nodes.forEach(function (n, i) {
+        n._x = from[i].x + (to[i].x - from[i].x) * t;
+        n._y = from[i].y + (to[i].y - from[i].y) * t;
+      });
+      redrawAll();
+    };
+    var stepping = typeof window.requestAnimationFrame === "function";
+    /* Past six hundred people a frame of the glide redraws more than a
+       screen can keep up with, so a large network changes in one step,
+       which is also the fastest a change can be. */
+    if (reducedMotion || !stepping || nodes.length > 600) {
+      place(1);
+      markHeld();
+      return;
+    }
+    var started = null;
+    /* Long enough for the eye to follow one person across the change,
+       short enough that the new layout is there before a reader has
+       finished deciding to look. */
+    var DURATION = 280;
+    var frame = function (now) {
+      if (started === null) started = now;
+      var t = Math.min(1, (now - started) / DURATION);
+      /* Ease in and out, so the move starts and ends gently and the
+         eye can stay with one person through it. */
+      place(t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+      if (t < 1) {
+        layoutGlide = window.requestAnimationFrame(frame);
+      } else {
+        layoutGlide = null;
+        markHeld();
+      }
+    };
+    layoutGlide = window.requestAnimationFrame(frame);
   }
 
   /* Back to the arrangement the server sent. A reader who has pushed
@@ -777,38 +1168,92 @@
      layers it already has. */
   function redrawAll() {
     if (!state.layerNodes || !state.layerEdges) return;
+    var scene = sceneParts();
+    for (var i = 0; i < scene.nodes.length; i++) {
+      var part = scene.nodes[i];
+      part.el.setAttribute("transform", placeAt(part.node._x, part.node._y));
+    }
+    for (var j = 0; j < scene.edges.length; j++) {
+      var e = scene.edges[j];
+      e.path.setAttribute("d", edgePath(e.a, e.b));
+    }
+  }
+
+  /* Redraws only the people named and the ties that touch them, which
+     is what lets the springs move a few people in a large network for
+     the cost of a few people. */
+  function redrawSome(ids) {
+    if (!state.layerNodes || ids.length === 0) return;
+    var scene = sceneParts();
+    var ties = [];
+    var seenTie = new Set();
+    for (var k = 0; k < ids.length; k += 1) {
+      var part = scene.byId[ids[k]];
+      if (part) {
+        part.el.setAttribute("transform", placeAt(part.node._x, part.node._y));
+      }
+      var touching = scene.tiesOf[ids[k]];
+      if (!touching) continue;
+      for (var t = 0; t < touching.length; t += 1) {
+        if (!seenTie.has(touching[t])) {
+          seenTie.add(touching[t]);
+          ties.push(touching[t]);
+        }
+      }
+    }
+    for (var e = 0; e < ties.length; e += 1) {
+      ties[e].path.setAttribute("d", edgePath(ties[e].a, ties[e].b));
+    }
+  }
+
+  /* Where a person's group is moved to. One decimal place is a tenth of
+     a world unit, far finer than a pixel at any zoom the map allows, and
+     the shorter text is less for the browser to read on every move. */
+  function placeAt(x, y) {
+    return "translate(" + x.toFixed(1) + " " + y.toFixed(1) + ")";
+  }
+
+  /* The parts of the drawing a redraw writes to, found once per drawing
+     and kept. Finding them afresh meant four searches inside every
+     person and two attribute reads for every tie on every redraw, which
+     on a network of two thousand people cost more than writing the new
+     positions did. The list belongs to one drawing, so a new drawing,
+     which replaces the layers, is noticed and the list is built again. */
+  function sceneParts() {
+    var scene = state.scene;
+    if (scene && scene.layerNodes === state.layerNodes &&
+        scene.layerEdges === state.layerEdges) {
+      return scene;
+    }
     var byId = {};
     state.data.nodes.forEach(function (n) { byId[n.id] = n; });
+    var nodes = [];
+    var partById = {};
     state.layerNodes.querySelectorAll(".node").forEach(function (el) {
       var node = byId[Number(el.getAttribute("data-id"))];
       if (!node) return;
-      var cx = node._x, cy = node._y, r = radiusFor(node);
-      var mark = el.querySelector(".mark");
-      if (mark) {
-        var d = shapePath(glyphFor(node.group).shape, r, cx, cy);
-        if (d === null) {
-          mark.setAttribute("cx", cx);
-          mark.setAttribute("cy", cy);
-        } else {
-          mark.setAttribute("d", d);
-        }
-      }
-      var pip = el.querySelector(".pip");
-      if (pip) { pip.setAttribute("cx", cx); pip.setAttribute("cy", cy); }
-      var ring = el.querySelector(".cut-ring");
-      if (ring) { ring.setAttribute("cx", cx); ring.setAttribute("cy", cy); }
-      var label = el.querySelector(".node-label");
-      if (label) {
-        label.setAttribute("x", cx);
-        label.setAttribute("y", cy + r + 17);
-      }
+      nodes.push({ node: node, el: el });
+      partById[node.id] = nodes[nodes.length - 1];
     });
+    var edges = [];
+    var tiesOf = {};
     state.layerEdges.querySelectorAll("path").forEach(function (p) {
       var a = byId[Number(p.getAttribute("data-from"))];
       var b = byId[Number(p.getAttribute("data-to"))];
-      if (a && b) p.setAttribute("d", edgePath(a, b));
+      if (a && b) {
+        var tie = { path: p, a: a, b: b };
+        edges.push(tie);
+        (tiesOf[a.id] || (tiesOf[a.id] = [])).push(tie);
+        (tiesOf[b.id] || (tiesOf[b.id] = [])).push(tie);
+      }
     });
+    state.scene = { layerNodes: state.layerNodes,
+                    layerEdges: state.layerEdges,
+                    nodes: nodes, edges: edges,
+                    byId: partById, tiesOf: tiesOf };
+    return state.scene;
   }
+
 
   /* Ties bend gently rather than running straight. The curve is a small
      fixed fraction of each tie length, which keeps parallel runs apart
@@ -901,7 +1346,11 @@
          decides whether they are shown, and the toggle above the map
          is one class on the drawing rather than a redraw. */
       if (e.bridge) p.classList.add("tie-bridge");
-      if (e.crossing) p.classList.add("tie-crossing");
+      /* Crossing is read from the grouping on screen, so coloring by a
+         property marks the ties between its categories. */
+      if (shownGroup(byId[e.from]) !== shownGroup(byId[e.to])) {
+        p.classList.add("tie-crossing");
+      }
       edges.appendChild(p);
     });
     state.data.nodes.forEach(function (n) {
@@ -910,11 +1359,23 @@
 
     svg.appendChild(edges);
     svg.appendChild(nodes);
+    if (state.tieMarks === "bridges") svg.classList.add("show-bridges");
+    if (state.tieMarks === "crossing") svg.classList.add("show-crossing");
     host.appendChild(svg);
 
-    svg.addEventListener("click", function () { select(null); });
+    /* A click on empty map clears the selection, but the end of a pan is
+       not a click on anything, so a press that moved the map does not
+       clear it. */
+    svg.addEventListener("click", function () {
+      if (state.panMoved) {
+        state.panMoved = false;
+        return;
+      }
+      select(null);
+    });
 
     wireViewControls(svg, host);
+    applyWhatIf();
     updateLabels();
     document.dispatchEvent(new CustomEvent("tessera:map-rendered"));
     if (!reducedMotion) {
@@ -928,6 +1389,11 @@
      prefers clicks or keys over gestures. */
   function wireViewControls(svg, host) {
     svg.addEventListener("wheel", function (ev) {
+      /* A wheel turn takes over from a pan still sliding. */
+      if (state.panGlide !== null) {
+        window.cancelAnimationFrame(state.panGlide);
+        state.panGlide = null;
+      }
       ev.preventDefault();
       var v = state.view;
       var factor = ev.deltaY > 0 ? 1.12 : 0.9;
@@ -940,22 +1406,74 @@
       setViewBox();
     }, { passive: false });
 
+    /* Panning carries momentum. A map flicked and let go keeps sliding
+       and slows to a stop, the way a page does on a phone, instead of
+       stopping dead under the pointer. The speed is the pointer's over
+       its last few moves, and friction takes a little off each frame.
+       With reduced motion asked for, the map stops where it is let go. */
     var dragging = false, sx = 0, sy = 0;
+    var panSpeedX = 0, panSpeedY = 0, lastMove = 0;
+    var panStartX = 0, panStartY = 0;
+    var stopPanGlide = function () {
+      if (state.panGlide !== null) {
+        window.cancelAnimationFrame(state.panGlide);
+        state.panGlide = null;
+      }
+    };
     svg.addEventListener("pointerdown", function (ev) {
+      stopPanGlide();
       if (ev.target.closest(".node")) return;
       dragging = true; sx = ev.clientX; sy = ev.clientY;
+      state.panMoved = false;
+      panStartX = ev.clientX; panStartY = ev.clientY;
+      panSpeedX = panSpeedY = 0;
+      lastMove = performance.now();
       svg.setPointerCapture(ev.pointerId);
     });
     svg.addEventListener("pointermove", function (ev) {
       if (!dragging) return;
       var box = svg.getBoundingClientRect();
       var v = state.view;
-      state.view.x -= ((ev.clientX - sx) / box.width) * v.w;
-      state.view.y -= ((ev.clientY - sy) / box.height) * v.h;
+      var dxWorld = ((ev.clientX - sx) / box.width) * v.w;
+      var dyWorld = ((ev.clientY - sy) / box.height) * v.h;
+      state.view.x -= dxWorld;
+      state.view.y -= dyWorld;
+      var now = performance.now();
+      var dt = Math.max(1, now - lastMove);
+      /* World units per millisecond, smoothed so one jerky move at the
+         end does not decide the whole glide. */
+      panSpeedX = panSpeedX * 0.5 + (dxWorld / dt) * 0.5;
+      panSpeedY = panSpeedY * 0.5 + (dyWorld / dt) * 0.5;
+      lastMove = now;
       sx = ev.clientX; sy = ev.clientY;
+      if (Math.abs(sx - panStartX) + Math.abs(sy - panStartY) > 4) {
+        state.panMoved = true;
+      }
       setViewBox();
     });
-    svg.addEventListener("pointerup", function () { dragging = false; });
+    svg.addEventListener("pointerup", function () {
+      if (!dragging) return;
+      dragging = false;
+      /* A pointer that stopped before it was let go means no flick. */
+      if (reducedMotion || performance.now() - lastMove > 80 ||
+          typeof window.requestAnimationFrame !== "function") return;
+      var vx = panSpeedX * 16, vy = panSpeedY * 16;
+      var glide = function () {
+        state.panGlide = null;
+        if (!state.view) return;
+        state.view.x -= vx;
+        state.view.y -= vy;
+        setViewBox();
+        vx *= 0.92;
+        vy *= 0.92;
+        if (Math.abs(vx) + Math.abs(vy) > 0.05) {
+          state.panGlide = window.requestAnimationFrame(glide);
+        }
+      };
+      if (Math.abs(vx) + Math.abs(vy) > 0.5) {
+        state.panGlide = window.requestAnimationFrame(glide);
+      }
+    });
 
     var bar = document.createElement("div");
     bar.className = "map-buttons";
@@ -971,12 +1489,20 @@
         'r="1.6" fill="currentColor" stroke="none"/>',
       /* Three bodies joined by two links, which is what the control
          does to the map. */
+      /* A coil between two people: ties that behave like springs. */
+      springs: '<circle cx="3.5" cy="10" r="2"/><circle cx="16.5" cy="10" ' +
+        'r="2"/><path d="M5.5 10l1.2-3 1.6 6 1.6-6 1.6 6 1.6-6 1.4 3"/>',
       live: '<circle cx="5" cy="6" r="2.1"/><circle cx="15" cy="8" ' +
         'r="2.1"/><circle cx="9" cy="15" r="2.1"/>' +
         '<path d="M7 6.4L13 7.6M14 10L10.2 13.2"/>',
       /* An arrow returning to a point: back to the computed layout. */
       home: '<path d="M4 10.5a6 6 0 106-6H5.5"/><path d="M8 1.8L5 4.7l3 ' +
         '2.9"/>',
+      /* Two arrangements of the same people with an arrow between them,
+         for the control that steps to the next layout. */
+      next: '<circle cx="4" cy="5.5" r="1.7"/><circle cx="4" cy="14.5" ' +
+        'r="1.7"/><circle cx="8.5" cy="10" r="1.7"/><path d="M12 10h5.5' +
+        'M15 7.5l2.5 2.5L15 12.5"/>',
       /* Two bodies with arrows pushing them apart. */
       spread: '<circle cx="4.5" cy="10" r="2"/><circle cx="15.5" cy="10" ' +
         'r="2"/><path d="M8 10h4M9.6 8.4L8 10l1.6 1.6M10.4 8.4L12 10l-1.6 ' +
@@ -1049,6 +1575,33 @@
     setLiveLabel();
     bar.appendChild(live);
 
+    /* Springs on or off. On, the people tied to someone being dragged
+       follow them and settle back; off, a drag moves only that one
+       person. The choice is remembered in this browser. */
+    var springButton = document.createElement("button");
+    springButton.type = "button";
+    springButton.className = "map-springs";
+    springButton.innerHTML = iconMarkup("springs");
+    var setSpringLabel = function () {
+      var on = springsWanted();
+      var label = on
+        ? "Springs are on: dragging someone pulls the people tied to them. Turn off"
+        : "Springs are off: dragging moves one person. Turn on";
+      springButton.setAttribute("aria-label", label);
+      springButton.setAttribute("aria-pressed", on ? "true" : "false");
+      springButton.title = label;
+      springButton.classList.toggle("on", on);
+    };
+    springButton.addEventListener("click", function () {
+      var on = !springsWanted();
+      try {
+        window.localStorage.setItem("tessera-springs", on ? "on" : "off");
+      } catch (e) {}
+      setSpringLabel();
+    });
+    setSpringLabel();
+    bar.appendChild(springButton);
+
     /* How far apart to hold people. Cycles through three settings and
        says which one it is on, since a control that changes something
        without naming its state leaves a reader guessing what they just
@@ -1091,11 +1644,23 @@
     });
     bar.appendChild(home);
 
-    /* Full screen also belongs here. It had one control only, sitting
-       at the far right of the row above the map under the label Map
-       size, which is a long way from where a person looks for a view
-       control and easy to miss entirely. Both controls drive the same
-       toggle. */
+    /* The next layout in the menu above the map, for stepping through
+       every arrangement without opening the menu. The menu holds only
+       the layouts that suit this network, so the button follows it. */
+    var nextLayout = document.createElement("button");
+    nextLayout.type = "button";
+    nextLayout.className = "map-next-layout";
+    nextLayout.innerHTML = iconMarkup("next");
+    nextLayout.setAttribute("aria-label", "Next layout");
+    nextLayout.title = "Next layout";
+    nextLayout.addEventListener("click", function () {
+      stepLayout();
+    });
+    bar.appendChild(nextLayout);
+
+    /* Full screen also belongs here, beside the other view controls,
+       which is where a person looks for it. The control in the row
+       above the map drives the same toggle. */
     var full = document.createElement("button");
     full.type = "button";
     full.setAttribute("data-fs-toggle", "");
@@ -1121,6 +1686,12 @@
         edges: normalize(payload.edges),
         meta: payload.meta
       };
+      /* Every layout the server had finished when it sent the graph, by
+         name, and how to label each. More arrive on their own shortly
+         after for a large network (see "layout-cache"). */
+      state.layouts = {};
+      mergeLayouts(payload.layouts);
+      state.layoutMeta = (payload.meta && payload.meta.layouts) || null;
       state.selected = null;
       state.groupFocus = null;
       state.reach = {};
@@ -1138,6 +1709,21 @@
       refreshScale();
       Shiny.setInputValue("selected_node", null);
       render();
+    });
+    /* A new layout for the same people. Everyone glides from where
+       they are to where the layout puts them, so a reader can follow a
+       person across the change, and the selection, the zoom, the
+       coloring, and anyone taken out all stay as they were. With
+       reduced motion asked for, people move in one step. Positions for
+       a different number of people belong to another network and are
+       ignored, which also covers a message that overtakes its graph. */
+    Shiny.addCustomMessageHandler("layout-positions", function (spec) {
+      moveToLayout(spec);
+    });
+    Shiny.addCustomMessageHandler("layout-cache", function (spec) {
+      if (!spec) return;
+      mergeLayouts(spec.layouts);
+      if (spec.meta) state.layoutMeta = spec.meta;
     });
     Shiny.addCustomMessageHandler("size-by", function (metric) {
       state.sizeBy = metric;
@@ -1158,6 +1744,38 @@
     Shiny.addCustomMessageHandler("select-node", function (id) {
       if (state.data) select(id === null ? null : Number(id));
     });
+    /* A change of coloring rebuilds the drawing but keeps where every
+       person sits, the zoom, and the selection, since nothing about the
+       network itself has changed. */
+    Shiny.addCustomMessageHandler("color-by", function (spec) {
+      if (!state.data) return;
+      var groups = spec && spec.property ? spec.groups : null;
+      state.shownProperty = groups ? spec.property : null;
+      state.data.nodes.forEach(function (n, i) {
+        if (groups) {
+          n.shown = Number(groups[i]);
+          n.shownLabel = spec.labels[n.shown - 1];
+        } else {
+          n.shown = undefined;
+          n.shownLabel = undefined;
+        }
+      });
+      state.groupFocus = null;
+      var keep = state.selected;
+      render();
+      if (keep !== null) select(keep, true);
+    });
+    /* A what if: the people taken out fade and lose their ties, and the
+       people it would cut off from the rest are ringed. Both are classes
+       on the drawing, so the map does not move while a reader tries one
+       departure after another. */
+    Shiny.addCustomMessageHandler("what-if", function (spec) {
+      state.whatIf = {
+        removed: (spec && spec.removed) || [],
+        stranded: (spec && spec.stranded) || []
+      };
+      applyWhatIf();
+    });
     Shiny.addCustomMessageHandler("focus-group", function (group) {
       if (state.data) focusGroup(Number(group));
     });
@@ -1169,6 +1787,7 @@
        tie, so switching is one attribute change and the positions never
        move. */
     Shiny.addCustomMessageHandler("tie-marks", function (mode) {
+      state.tieMarks = mode;
       if (!state.svg) return;
       state.svg.classList.remove("show-bridges", "show-crossing");
       if (mode === "bridges") state.svg.classList.add("show-bridges");
@@ -1351,9 +1970,9 @@
     return !!(overlay && overlay.parentNode);
   }
 
-  /* The floating panel had a fixed width and no way to change it, so a
-     long card stack in full screen was a column of text a reader could
-     neither widen nor put away. Both controls are added on entering and
+  /* In full screen the reading panel floats, and a long card stack is a
+     column of text a reader needs to widen or put away, so it gets a
+     resize grip and a fold control. Both are added on entering and
      removed on leaving, so nothing of them exists in the split view. */
   var PANEL_MIN = 300, PANEL_MAX_SHARE = 0.62;
 

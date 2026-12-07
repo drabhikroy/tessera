@@ -16,16 +16,12 @@ suppressPackageStartupMessages({
   library(tibble)
 })
 
-# Build an undirected weighted tbl_graph from an edge table and an
-# optional node table. Ties are undirected because the interpretation
-# layer speaks about working relationships, and a directed reading would
-# need different prose.
 # Runs one expression under a fixed random seed, then puts the session's
 # random state back exactly as it was. Louvain and Leiden break ties at
-# random, so without this the same file grouped into five communities on
-# one load and six on another, depending only on what had run before.
-# Restoring the old state keeps this from quietly fixing the randomness
-# of everything that runs afterward.
+# random, so without this the same file could group into five
+# communities on one load and six on another, depending only on what
+# ran before. Restoring the earlier state keeps this from quietly fixing
+# the randomness of everything that runs afterward.
 with_seed <- function(seed, expr) {
   had <- exists(".Random.seed", envir = globalenv(), inherits = FALSE)
   old <- if (had) get(".Random.seed", envir = globalenv()) else NULL
@@ -40,6 +36,10 @@ with_seed <- function(seed, expr) {
   expr
 }
 
+# Build an undirected weighted tbl_graph from an edge table and an
+# optional node table. Ties are undirected because the interpretation
+# layer speaks about working relationships, and a directed reading would
+# need different prose.
 build_graph <- function(edges, nodes = NULL) {
   stopifnot(is.data.frame(edges), ncol(edges) >= 2)
   ed <- tibble(
@@ -56,8 +56,9 @@ build_graph <- function(edges, nodes = NULL) {
       } else {
         1
       },
-      # An infinite strength is as unusable as a word, and it broke the
-      # eigenvector calculation outright, so it is treated the same way.
+      # An infinite strength is as unusable as a word, and the
+      # eigenvector calculation cannot run with one, so it is treated
+      # the same way.
       weight = if_else(is.na(weight) | !is.finite(weight) | weight <= 0,
                        1, weight)
     ) |>
@@ -65,7 +66,7 @@ build_graph <- function(edges, nodes = NULL) {
   if (nrow(ed) == 0) stop("No usable ties were found in the file.")
 
   # Strengths past about 1e20 put the force layout out of floating point
-  # range and stopped the app. The groups and every measure read
+  # range. The groups and every measure read
   # strengths relative to one another, so scaling them all down by one
   # factor leaves those unchanged while keeping the arithmetic finite.
   # The force layout does depend on scale, so positions can shift, which
@@ -172,9 +173,6 @@ compute_metrics <- function(g) {
   )
 }
 
-# Deterministic layout through ggraph. The seed matters: the same data
-# should land in the same picture every time, or people lose their sense
-# of place in the map. Coordinates come back scaled to the unit square.
 # The layout, in three passes rather than one.
 #
 # A plain force directed layout puts every node where the forces settle
@@ -192,85 +190,142 @@ compute_metrics <- function(g) {
 # layout has no notion of how large a node is going to be, so nodes that
 # are far apart in the model can still overlap on screen once they are
 # given a radius.
+#
+# The seed matters: the same data should land in the same picture every
+# time, or people lose their sense of place in the map. Coordinates come
+# back scaled to the unit square.
 compute_layout <- function(g, seed = 42) {
   set.seed(seed)
-  base <- ggraph::create_layout(g, layout = "fr", weights = weight) |>
-    as_tibble()
+  # igraph's own force layout, called directly. ggraph's create_layout()
+  # makes the same call with the same random numbers and returns the
+  # same coordinates, checked to the last digit, but builds a table
+  # around them first, which cost more than the layout itself on a small
+  # network and is paid on every change of layout.
+  weights <- igraph::E(g)$weight
+  xy <- igraph::layout_with_fr(g, weights = weights, grid = fr_grid(g))
+  groups <- igraph::vertex_attr(g, "group")
+  finish_layout(xy[, 1], xy[, 2],
+                if (is.null(groups)) NULL else as.integer(groups), pull = 0.20)
+}
 
-  x <- base$x
-  y <- base$y
-  groups <- if ("group" %in% names(base)) as.integer(base$group) else NULL
+# Whether igraph's force layout should use its grid. Without the grid
+# every pair of people repels every other on every step; with it, only
+# people in nearby cells do, which is what lets a large network lay out
+# in a fraction of a second. igraph switches on its own past a thousand
+# people. Small networks keep the exact version, which costs nothing at
+# that size, and from three hundred people on the grid is used.
+fr_grid <- function(g) {
+  if (igraph::vcount(g) > 300) "grid" else "nogrid"
+}
+
+# Every pair of people closer than `gap`, as a two column matrix of
+# positions, each pair once. The plane is cut into square cells one gap
+# wide, so a close pair always sits in the same cell or in neighboring
+# ones. Each person is matched against their own cell and four of its
+# neighbors (right, below left, below, below right), which covers every
+# neighboring pair exactly once; the other four directions would find
+# the same pairs from the other end. Everything is done on whole
+# vectors, so the cost grows with the number of people rather than with
+# the number of pairs, and the answer is the same set of pairs a full
+# comparison of everyone with everyone gives.
+close_pairs <- function(x, y, gap) {
+  cx <- floor(x / gap)
+  cy <- floor(y / gap)
+  ids <- seq_along(x)
+  key <- function(a, b) a * 1e7 + b
+  by_cell <- split(ids, key(cx, cy))
+  found_i <- vector("list", 5)
+  found_j <- vector("list", 5)
+  offsets <- list(c(0, 0), c(1, 0), c(-1, 1), c(0, 1), c(1, 1))
+  for (k in seq_along(offsets)) {
+    o <- offsets[[k]]
+    members <- by_cell[as.character(key(cx + o[1], cy + o[2]))]
+    i <- rep(ids, lengths(members))
+    j <- unlist(members, use.names = FALSE)
+    # Within one cell each pair would otherwise be found twice, and each
+    # person would be paired with themselves.
+    if (k == 1) {
+      keep <- i < j
+      i <- i[keep]
+      j <- j[keep]
+    }
+    found_i[[k]] <- i
+    found_j[[k]] <- j
+  }
+  i <- unlist(found_i, use.names = FALSE)
+  j <- unlist(found_j, use.names = FALSE)
+  if (length(i) == 0) return(matrix(integer(0), ncol = 2))
+  near <- (x[j] - x[i])^2 + (y[j] - y[i])^2 < gap^2
+  cbind(i[near], j[near])
+}
+
+# Passes two and three, shared by every layout the map offers. The pull
+# toward each group's center belongs to the force layout alone, since a
+# circle, a tree, or a set of rings has a geometry of its own that the
+# pull would bend; the overlap pass helps all of them, because any
+# layout can put two people in the same spot.
+#
+# `separate` turns the overlap pass off. The layout comparison measures
+# every candidate before that pass, since only the layout actually shown
+# needs it.
+finish_layout <- function(x, y, groups = NULL, pull = 0, separate = TRUE) {
   if (is.null(groups)) groups <- rep(1L, length(x))
 
   # Pass two: gather each group around its own center. A fifth of the
   # way is enough to read as a group without collapsing it into a blob
   # or hiding the ties that cross between groups.
-  pull <- 0.20
-  for (grp in unique(groups)) {
-    idx <- which(groups == grp)
-    if (length(idx) < 2) next
-    cx <- mean(x[idx])
-    cy <- mean(y[idx])
-    x[idx] <- x[idx] + (cx - x[idx]) * pull
-    y[idx] <- y[idx] + (cy - y[idx]) * pull
+  if (pull > 0) {
+    cx <- stats::ave(x, groups)
+    cy <- stats::ave(y, groups)
+    sizes <- stats::ave(rep(1, length(x)), groups, FUN = length)
+    move <- sizes >= 2
+    x[move] <- x[move] + (cx[move] - x[move]) * pull
+    y[move] <- y[move] + (cy[move] - y[move]) * pull
   }
 
-  # Pass three: push apart anything closer than a node width. Ten
-  # rounds is enough to clear the overlaps a force layout leaves and few
-  # enough that the picture is still the one the forces produced.
+  # Pass three: push apart anything closer than a node width. Each round
+  # finds every close pair at once and moves each person by the sum of
+  # their pushes, half the shortfall per pair, so the whole round is a
+  # handful of vector operations rather than a walk through the people
+  # one at a time. Ten rounds clear the overlaps a layout leaves and are
+  # few enough that the picture is still the one the layout produced.
+  # Measured against the earlier walk, this leaves fewer close pairs on
+  # every network tried and runs ten to fifty times faster.
   span <- max(max(x) - min(x), max(y) - min(y), 1e-9)
   gap_share <- 0.035
   floor_gap <- span * gap_share
   n <- length(x)
   # A square one span wide holds about (1 / 0.035)^2, or 816, nodes at
-  # this spacing. Past that the pass cannot succeed: measured on growing
-  # networks it removed 87 percent of close pairs at 300 people but only
-  # 8 to 24 percent from 600 up, while costing seconds of a frozen
-  # screen. So it runs only while the map has room for what it promises.
+  # this spacing. Past that the pass cannot succeed: there is no room
+  # for everyone at that distance, so pushing only shuffles the crowd.
+  # So it runs only while the map has room for what it promises.
   capacity <- floor((1 / gap_share)^2)
-  if (n > 1 && n <= capacity) {
+  if (separate && n > 1 && n <= capacity) {
     for (round in seq_len(10)) {
-      moved <- FALSE
-      # Only pairs closer than the gap are ever pushed, so each node is
-      # compared with the nodes in its own grid cell and the eight around
-      # it, with cells one gap wide, rather than with every other node.
-      # The grid is built at the start of each round, so a pair that
-      # drifts into range partway through a round is handled on the next
-      # one. That changes individual positions slightly but left the
-      # count of overlapping pairs the same in side by side runs, at
-      # roughly half the cost.
-      cell_x <- floor(x / floor_gap)
-      cell_y <- floor(y / floor_gap)
-      buckets <- split(seq_len(n), paste(cell_x, cell_y))
-      for (i in seq_len(n - 1)) {
-        near <- unlist(lapply(c(-1, 0, 1), function(ox) {
-          lapply(c(-1, 0, 1), function(oy) {
-            buckets[[paste(cell_x[i] + ox, cell_y[i] + oy)]]
-          })
-        }), use.names = FALSE)
-        for (j in sort(near[near > i])) {
-          dx <- x[j] - x[i]
-          dy <- y[j] - y[i]
-          d <- sqrt(dx * dx + dy * dy)
-          if (d >= floor_gap) next
-          # Two nodes in exactly the same place have no direction to
-          # separate along, so one is nudged off the spot first.
-          if (d < 1e-9) {
-            dx <- stats::runif(1, -1, 1) * floor_gap
-            dy <- stats::runif(1, -1, 1) * floor_gap
-            d <- sqrt(dx * dx + dy * dy)
-          }
-          shift <- (floor_gap - d) / 2
-          ux <- dx / d
-          uy <- dy / d
-          x[i] <- x[i] - ux * shift
-          y[i] <- y[i] - uy * shift
-          x[j] <- x[j] + ux * shift
-          y[j] <- y[j] + uy * shift
-          moved <- TRUE
-        }
+      pairs <- close_pairs(x, y, floor_gap)
+      if (nrow(pairs) == 0) break
+      i <- pairs[, 1]
+      j <- pairs[, 2]
+      dx <- x[j] - x[i]
+      dy <- y[j] - y[i]
+      d <- sqrt(dx * dx + dy * dy)
+      # Two people on exactly the same spot have no direction to part
+      # along. Each such pair is given one from its own two positions in
+      # the list, spaced by the golden angle, so the result is the same
+      # on every run without drawing random numbers.
+      same <- d < 1e-9
+      if (any(same)) {
+        angle <- 2.399963 * i[same] + j[same]
+        dx[same] <- cos(angle) * floor_gap
+        dy[same] <- sin(angle) * floor_gap
+        d[same] <- floor_gap
       }
-      if (!moved) break
+      shift <- (floor_gap - d) / 2
+      ux <- dx / d * shift
+      uy <- dy / d * shift
+      who <- c(i, j)
+      x <- x + tabulate_sum(who, c(-ux, ux), n)
+      y <- y + tabulate_sum(who, c(-uy, uy), n)
     }
   }
 
@@ -281,11 +336,14 @@ compute_layout <- function(g, seed = 42) {
     )
 }
 
-# Groups are renumbered by size so group 1 is always the largest. The
-# glyph system pairs twelve shapes with three fill variants across
-# twelve colors, so thirty six groups stay visually distinct before any
-# repetition. Anything past that shares the final bucket, which is rare
-# enough in real data to be an honest simplification.
+# The sum of `value` for each position 1 to n, zero where none falls.
+tabulate_sum <- function(index, value, n) {
+  out <- numeric(n)
+  sums <- rowsum(value, index, reorder = TRUE)
+  out[as.integer(rownames(sums))] <- sums[, 1]
+  out
+}
+
 # The shortest route between two people, if there is one. Returns the
 # people along it in order and the ties between them.
 #
@@ -323,11 +381,16 @@ shortest_route <- function(metrics, from_name, to_name) {
        length = length(ids) - 1)
 }
 
+# Groups are renumbered by size so group 1 is always the largest. The
+# glyph system pairs twelve shapes with three fill variants across
+# twelve colors, so thirty six groups stay visually distinct before any
+# repetition. Anything past that shares the final bucket, which is rare
+# enough in real data to be an honest simplification.
 relabel_groups <- function(membership, cap = 36) {
   # Order groups by size, largest first, breaking ties by the original
-  # group number. Ranking on size alone gave equally sized communities
-  # the same label, which quietly merged distinct groups on the map and
-  # in the key, so the tie break is what keeps them separate.
+  # group number. Ranking on size alone would give equally sized
+  # communities the same label and quietly merge distinct groups on the
+  # map and in the key, so the tie break is what keeps them separate.
   sizes <- tibble(old = membership) |>
     count(old, name = "members") |>
     arrange(desc(members), old) |>
@@ -389,5 +452,5 @@ payload_wire <- function(payload) {
     lapply(seq_len(nrow(df)), function(i) as.list(df[i, , drop = FALSE]))
   }
   list(nodes = df_rows(payload$nodes), edges = df_rows(payload$edges),
-       meta = payload$meta)
+       meta = payload$meta, layouts = payload$layouts)
 }

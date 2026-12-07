@@ -381,5 +381,310 @@
     return (Date.now() - started) / count;
   }
 
-  return { create: create, measure: measure, THETA: THETA };
+  /* Springs: the map as a jelly rather than a simulation.
+
+     The live layout above answers the question "where should everyone
+     be", from scratch, which is why it moves the whole map. A reader
+     dragging one person is asking something smaller: what is attached
+     to this, and how firmly. That deserves an answer that leaves the
+     rest of the map alone, and it is the feel people know from
+     visNetwork, where the people tied to a dragged node follow it on
+     springs and wobble back into place when it is let go.
+
+     Two springs on each person, and nothing else. Every tie is a spring
+     whose resting length is the distance between its two people's own
+     places, and every person is tied by a softer spring to their own
+     place. When no one is being held, everyone is at their place and
+     every spring is at its resting length, so nothing moves and nothing
+     drifts: the arrangement the reader chose is exactly the one that is
+     at rest. Pull one person and the springs on their ties pull their
+     neighbors, more weakly their neighbors' neighbors, and so on, each
+     step held back by that person's own spring home, so the movement
+     dies away within a few steps instead of reaching the whole map.
+
+     Let go, and the person stays where they were dropped: that spot
+     becomes their place, and the resting length of each of their ties
+     becomes the distance to their neighbors' places. The neighbors, now
+     pulled out of their places, spring back, overshooting a little and
+     settling, which is the wobble.
+
+     Why it stays fast at any size. visNetwork runs its forces over
+     every node on every frame, which is why it grinds to a halt on a
+     large network. Here only people who are moving are worked on. A
+     person joins in when a tie or a collision first pulls on them, and
+     drops out once they are back in their place and still. A drag
+     touches tens of people, not thousands, so its cost depends on how
+     far the pull reaches rather than on how big the network is, and the
+     renderer is told exactly who moved, so it redraws them and their
+     ties and nothing else.
+
+     Heavier people move less. Each person's mass grows with their
+     number of ties, so a hub barely shifts when one of its many
+     neighbors is pulled, as a hub with many anchors would. It also
+     keeps the arithmetic stable: without it a person with hundreds of
+     ties would take hundreds of springs' worth of force in one frame
+     and fly off. People are also kept from passing through each other,
+     by a short push between any two closer than `gap`.
+
+     The constants were set by watching a chain, a star, and random
+     networks of up to five thousand people: a pull is felt about three
+     steps out, a release overshoots once and settles in about a second,
+     and nothing oscillates for longer than that. */
+  var SPRING_TIE = 0.05;
+  var SPRING_HOME = 0.02;
+  var SPRING_DAMP = 0.84;
+  var SPRING_PUSH = 0.25;
+  var SPRING_MASS_PER_TIE = 0.35;
+  var SPRING_STILL = 0.06;
+  var SPRING_CLOSE = 1.0;
+  var SPRING_WAKE = 1.0;
+
+  function springs(points, edges, options) {
+    options = options || {};
+    var n = points.length;
+    var gap = options.gap === undefined ? 26 : options.gap;
+    var x = new Float64Array(n), y = new Float64Array(n);
+    var vx = new Float64Array(n), vy = new Float64Array(n);
+    var hx = new Float64Array(n), hy = new Float64Array(n);
+    var mass = new Float64Array(n);
+    var active = new Uint8Array(n);
+    var fixed = new Uint8Array(n);
+    var i, k;
+    for (i = 0; i < n; i += 1) {
+      x[i] = hx[i] = points[i].x;
+      y[i] = hy[i] = points[i].y;
+    }
+
+    /* Each person's neighbors in one flat list with a start offset per
+       person, so walking someone's ties is a slice of an array rather
+       than a search. A tie listed twice, or tying someone to themselves,
+       is ignored. */
+    var degree = new Int32Array(n);
+    var seen = {};
+    var pairs = [];
+    edges.forEach(function (e) {
+      var a = e[0], b = e[1];
+      if (a === b || a < 0 || b < 0 || a >= n || b >= n) return;
+      var key = a < b ? a + ":" + b : b + ":" + a;
+      if (seen[key]) return;
+      seen[key] = true;
+      pairs.push(a, b);
+      degree[a] += 1;
+      degree[b] += 1;
+    });
+    var start = new Int32Array(n + 1);
+    for (i = 0; i < n; i += 1) start[i + 1] = start[i] + degree[i];
+    var fill = start.slice(0, n);
+    var neighbor = new Int32Array(start[n]);
+    for (k = 0; k < pairs.length; k += 2) {
+      neighbor[fill[pairs[k]]++] = pairs[k + 1];
+      neighbor[fill[pairs[k + 1]]++] = pairs[k];
+    }
+    for (i = 0; i < n; i += 1) mass[i] = 1 + SPRING_MASS_PER_TIE * degree[i];
+
+    var list = [];      /* people currently moving */
+    var held = -1;      /* the person in the reader's hand, if any */
+
+    function wake(j) {
+      if (active[j] || fixed[j] || j === held) return;
+      active[j] = 1;
+      vx[j] = vx[j] || 0;
+      vy[j] = vy[j] || 0;
+      list.push(j);
+    }
+
+    /* A grid one gap wide, holding everyone, so the people near a moving
+       person can be found without looking at everyone. Rebuilt on each
+       frame that has movement, which costs one pass over the people and
+       is far less than the redraw it saves. */
+    var grid = null;
+    function buildGrid() {
+      grid = {};
+      for (var j = 0; j < n; j += 1) {
+        var key = Math.floor(x[j] / gap) + "," + Math.floor(y[j] / gap);
+        (grid[key] || (grid[key] = [])).push(j);
+      }
+    }
+    function nearby(j, visit) {
+      var cx = Math.floor(x[j] / gap), cy = Math.floor(y[j] / gap);
+      for (var ox = -1; ox <= 1; ox += 1) {
+        for (var oy = -1; oy <= 1; oy += 1) {
+          var cell = grid[(cx + ox) + "," + (cy + oy)];
+          if (!cell) continue;
+          for (var t = 0; t < cell.length; t += 1) {
+            if (cell[t] !== j) visit(cell[t]);
+          }
+        }
+      }
+    }
+
+    var fx = new Float64Array(n), fy = new Float64Array(n);
+
+    var api = {
+      x: x,
+      y: y,
+      atRest: true,
+
+      /* Takes hold of a person. They follow the hand exactly until they
+         are let go. */
+      grab: function (j) {
+        if (j < 0 || j >= n) return;
+        held = j;
+        if (active[j]) {
+          active[j] = 0;
+          list.splice(list.indexOf(j), 1);
+        }
+        vx[j] = vy[j] = 0;
+      },
+
+      move: function (j, px, py) {
+        if (j !== held) return;
+        x[j] = px;
+        y[j] = py;
+        api.atRest = false;
+        for (var t = start[j]; t < start[j + 1]; t += 1) wake(neighbor[t]);
+      },
+
+      /* Lets go. Where the person was dropped becomes their place, so
+         they stay there, and everyone their move pulled out of place
+         springs back to their own. */
+      release: function (j) {
+        if (j !== held) return;
+        held = -1;
+        hx[j] = x[j];
+        hy[j] = y[j];
+        for (var t = start[j]; t < start[j + 1]; t += 1) wake(neighbor[t]);
+        api.atRest = list.length === 0;
+      },
+
+      /* A pinned person does not move at all, whatever pulls on them. */
+      fix: function (j, on) {
+        fixed[j] = on ? 1 : 0;
+        if (on && active[j]) {
+          active[j] = 0;
+          list.splice(list.indexOf(j), 1);
+        }
+      },
+
+      /* Moves everyone's place, for when the map has been given a new
+         arrangement from outside, such as another layout. */
+      rehome: function (xs, ys) {
+        for (var j = 0; j < n; j += 1) {
+          x[j] = hx[j] = xs[j];
+          y[j] = hy[j] = ys[j];
+          vx[j] = vy[j] = 0;
+          active[j] = 0;
+        }
+        list = [];
+        held = -1;
+        api.atRest = true;
+      },
+
+      moving: function () { return list.length; },
+
+      /* One frame. Returns the people who moved, so the renderer redraws
+         them and their ties and nothing else. */
+      step: function () {
+        var moved = [];
+        if (held >= 0) moved.push(held);
+        if (list.length === 0) {
+          api.atRest = held < 0;
+          return moved;
+        }
+        buildGrid();
+        var a, j, t, dx, dy, d, rest, f;
+        for (a = 0; a < list.length; a += 1) {
+          j = list[a];
+          f = 0;
+          /* The pull home. */
+          fx[j] = (hx[j] - x[j]) * SPRING_HOME;
+          fy[j] = (hy[j] - y[j]) * SPRING_HOME;
+          /* Each tie, toward the length it has between the two people's
+             own places. */
+          for (t = start[j]; t < start[j + 1]; t += 1) {
+            var o = neighbor[t];
+            dx = x[o] - x[j];
+            dy = y[o] - y[j];
+            d = Math.sqrt(dx * dx + dy * dy) || 0.001;
+            var hdx = hx[o] - hx[j], hdy = hy[o] - hy[j];
+            rest = Math.sqrt(hdx * hdx + hdy * hdy);
+            f = (d - rest) * SPRING_TIE;
+            fx[j] += (dx / d) * f;
+            fy[j] += (dy / d) * f;
+          }
+          /* Nobody passes through anybody. Two people are pushed apart
+             only when they are closer than `gap` and closer than they
+             sit in their own places, so a crowded arrangement, which a
+             large network can have, is not rearranged just because it
+             was touched; only being pressed together is resisted. */
+          nearby(j, function (o) {
+            var ddx = x[j] - x[o], ddy = y[j] - y[o];
+            var dd = Math.sqrt(ddx * ddx + ddy * ddy);
+            if (dd >= gap) return;
+            var hox = hx[j] - hx[o], hoy = hy[j] - hy[o];
+            var limit = Math.min(gap, Math.sqrt(hox * hox + hoy * hoy));
+            if (dd >= limit) return;
+            if (dd < 0.001) { ddx = 1; ddy = 0; dd = 1; }
+            var push = (limit - dd) * SPRING_PUSH;
+            fx[j] += (ddx / dd) * push;
+            fy[j] += (ddy / dd) * push;
+            wake(o);
+          });
+        }
+        /* Only the people whose forces were worked out above move this
+           frame. Anyone woken while moving them joins on the next one;
+           moved now, with no force worked out, they would count as still
+           and be sent back to sleep before they ever felt the pull. */
+        var counted = list.length;
+        var still = [];
+        for (a = 0; a < counted; a += 1) {
+          j = list[a];
+          vx[j] = (vx[j] + fx[j] / mass[j]) * SPRING_DAMP;
+          vy[j] = (vy[j] + fy[j] / mass[j]) * SPRING_DAMP;
+          x[j] += vx[j];
+          y[j] += vy[j];
+          moved.push(j);
+          var speed = Math.abs(vx[j]) + Math.abs(vy[j]);
+          var away = Math.abs(x[j] - hx[j]) + Math.abs(y[j] - hy[j]);
+          /* A pull strong enough to see wakes the people on the far end
+             of each of this person's ties. */
+          for (t = start[j]; t < start[j + 1]; t += 1) {
+            var o2 = neighbor[t];
+            if (active[o2]) continue;
+            dx = x[o2] - x[j];
+            dy = y[o2] - y[j];
+            d = Math.sqrt(dx * dx + dy * dy);
+            var hdx2 = hx[o2] - hx[j], hdy2 = hy[o2] - hy[j];
+            if (Math.abs(d - Math.sqrt(hdx2 * hdx2 + hdy2 * hdy2)) > SPRING_WAKE) {
+              wake(o2);
+            }
+          }
+          /* Back in place and still: snapped exactly home and left out of
+             the next frame. */
+          if (speed < SPRING_STILL && away < SPRING_CLOSE) {
+            var pulledOff = false;
+            for (t = start[j]; t < start[j + 1]; t += 1) {
+              if (neighbor[t] === held) { pulledOff = true; break; }
+            }
+            if (!pulledOff) still.push(j);
+          }
+        }
+        if (still.length > 0) {
+          for (a = 0; a < still.length; a += 1) {
+            j = still[a];
+            x[j] = hx[j];
+            y[j] = hy[j];
+            vx[j] = vy[j] = 0;
+            active[j] = 0;
+          }
+          list = list.filter(function (p) { return active[p] === 1; });
+        }
+        api.atRest = list.length === 0 && held < 0;
+        return moved;
+      }
+    };
+    return api;
+  }
+
+  return { create: create, measure: measure, springs: springs, THETA: THETA };
 }));

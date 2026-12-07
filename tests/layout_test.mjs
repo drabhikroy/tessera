@@ -1,11 +1,10 @@
 // layout_test.mjs
 /* The force layout, checked for correctness and then measured.
  *
- * The measurement is the point. The question that started this was
- * whether an interactive network plot slows the app down, and that is
- * not a question anyone should answer from memory of a library they
- * used a few years ago. It is a number, it is different on every
- * machine, and it is cheap to take.
+ * The measurement is the point. Whether an interactive network plot
+ * slows the app down is not a question to answer from memory of a
+ * library. It is a number, it is different on every machine, and it is
+ * cheap to take.
  *
  * Run with: node tests/layout_test.mjs
  */
@@ -256,6 +255,144 @@ check("asking for more room gives more room", () => {
   assert.ok(spanOf(wide.nodes) > spanOf(tight.nodes),
     `wide span ${spanOf(wide.nodes).toFixed(0)} is not above ` +
     `tight span ${spanOf(tight.nodes).toFixed(0)}`);
+});
+
+// Springs: dragging one person pulls the people tied to them, the pull
+// fades with distance, and everything settles back. These pin the feel
+// down in numbers, so a change to the constants that makes the map
+// jittery, sluggish, or unstable shows up here.
+const chain = () => ({
+  points: Array.from({ length: 10 }, (_, k) => ({ x: 100 + 60 * k, y: 300 })),
+  ties: Array.from({ length: 9 }, (_, k) => [k, k + 1])
+});
+const pull = (sim, i, toX, toY, frames) => {
+  sim.grab(i);
+  for (let f = 1; f <= frames; f += 1) {
+    sim.move(i, toX, toY);
+    sim.step();
+  }
+};
+const settleAll = (sim) => {
+  let frames = 0;
+  while (!sim.atRest && frames < 3000) { sim.step(); frames += 1; }
+  return frames;
+};
+
+// A chain is the clearest case: each person has one neighbor further
+// out, so how far the pull carries can be read off person by person.
+check("a pull reaches the people tied on, and fades step by step", () => {
+  const { points, ties } = chain();
+  const sim = Layout.springs(points, ties);
+  pull(sim, 0, 100, 450, 80);
+  const moved = [1, 2, 3, 6].map((k) => sim.y[k] - 300);
+  assert.ok(moved[0] > 30, `the first neighbor moved only ${moved[0].toFixed(1)}`);
+  assert.ok(moved[1] > 5 && moved[1] < moved[0], "the second moved less than the first");
+  assert.ok(moved[2] < moved[1], "the third moved less than the second");
+  assert.ok(Math.abs(moved[3]) < 0.5, "six ties away nothing moves");
+});
+
+// Exact equality is asked for on purpose. A person who ends a tenth of a
+// unit off their place has drifted, and drift adds up drag after drag.
+check("let go, the person stays and everyone else springs home", () => {
+  const { points, ties } = chain();
+  const sim = Layout.springs(points, ties);
+  pull(sim, 0, 100, 450, 40);
+  sim.release(0);
+  const frames = settleAll(sim);
+  assert.ok(sim.atRest, "the springs never came to rest");
+  assert.ok(frames < 180, `settling took ${frames} frames, over three seconds`);
+  assert.strictEqual(sim.y[0], 450);
+  for (let k = 1; k < 10; k += 1) {
+    assert.strictEqual(sim.y[k], 300, `person ${k} did not land home`);
+  }
+});
+
+// No overshoot reads as dead and heavy; a large one reads as loose. Up to
+// ten units past home, on a pull of one hundred fifty, is the range that
+// reads as a spring.
+check("a release overshoots a little, so it feels like a spring", () => {
+  const { points, ties } = chain();
+  const sim = Layout.springs(points, ties);
+  pull(sim, 0, 100, 450, 40);
+  sim.release(0);
+  let lowest = Infinity;
+  while (!sim.atRest) { sim.step(); lowest = Math.min(lowest, sim.y[1]); }
+  assert.ok(lowest < 300 && lowest > 290,
+    `the first neighbor swung to ${lowest.toFixed(1)}, not just past home`);
+});
+
+check("a pinned person does not move, whatever pulls on them", () => {
+  const { points, ties } = chain();
+  const sim = Layout.springs(points, ties);
+  sim.fix(1, true);
+  pull(sim, 0, 100, 450, 60);
+  assert.strictEqual(sim.y[1], 300);
+  assert.strictEqual(sim.y[2], 300);
+});
+
+// Four hundred people packed closer than the push distance, as a large
+// network can be. Only being pressed together is resisted, so people far
+// from the drag must not move at all.
+check("touching a crowded map does not rearrange it", () => {
+  const points = [];
+  const ties = [];
+  for (let k = 0; k < 400; k += 1) {
+    points.push({ x: 500 + (k % 20) * 6, y: 500 + Math.floor(k / 20) * 6 });
+    if (k > 0) ties.push([k - 1, k]);
+  }
+  const sim = Layout.springs(points, ties, { gap: 26 });
+  sim.grab(399);
+  sim.move(399, 1500, 1500);
+  sim.step();
+  sim.release(399);
+  settleAll(sim);
+  const shifted = points.slice(0, 380).filter((p, k) =>
+    sim.x[k] !== p.x || sim.y[k] !== p.y).length;
+  assert.strictEqual(shifted, 0, `${shifted} people far from the drag were moved`);
+});
+
+check("a hub with a thousand ties stays put and stable when shaken", () => {
+  const points = [{ x: 0, y: 0 }];
+  const ties = [];
+  for (let k = 0; k < 1000; k += 1) {
+    points.push({ x: 300 * Math.cos(k), y: 300 * Math.sin(k) });
+    ties.push([0, k + 1]);
+  }
+  const sim = Layout.springs(points, ties);
+  sim.grab(5);
+  for (let f = 0; f < 12; f += 1) {
+    sim.move(5, f % 2 ? 2000 : -2000, 0);
+    sim.step();
+  }
+  sim.release(5);
+  settleAll(sim);
+  assert.ok(sim.atRest);
+  for (let k = 0; k < 1001; k += 1) {
+    assert.ok(Number.isFinite(sim.x[k]) && Number.isFinite(sim.y[k]));
+  }
+  assert.strictEqual(sim.x[0], 0);
+});
+
+// The test of the whole design: on five thousand people, a drag may wake
+// a neighborhood but never the network. A fixed seed keeps the network
+// the same on every run.
+check("the cost of a drag follows the drag, not the size of the network", () => {
+  let seed = 7;
+  const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const n = 5000;
+  const points = Array.from({ length: n }, () => ({ x: random() * 3000, y: random() * 3000 }));
+  const ties = Array.from({ length: 15000 }, () =>
+    [Math.floor(random() * n), Math.floor(random() * n)]);
+  const sim = Layout.springs(points, ties);
+  let most = 0;
+  sim.grab(7);
+  for (let f = 1; f <= 40; f += 1) {
+    sim.move(7, points[7].x + 5 * f, points[7].y);
+    most = Math.max(most, sim.step().length);
+  }
+  sim.release(7);
+  while (!sim.atRest) most = Math.max(most, sim.step().length);
+  assert.ok(most < n / 5, `${most} of ${n} people moved in one frame`);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

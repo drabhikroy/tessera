@@ -41,5 +41,13 @@
   "names": [
     "DESCRIPTION",
     "NOTICE"
+  ],
+  "technical": [
+    {
+      "token": "perspective",
+      "extensions": [
+        ".css"
+      ]
+    }
   ]
 }

@@ -6,9 +6,8 @@
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
 # Shiny is attached before anything is sourced rather than partway down.
-# Several files in R/ build markup with tagList(), and a suite that
-# loaded shiny at the point it first drove the server was failing on the
-# first screen it tried to build, several suites earlier than that.
+# Several files in R/ build markup with tagList(), so every suite that
+# builds a screen needs it in place first.
 suppressPackageStartupMessages(library(shiny))
 # The suite runs from the project root. When launched from tests/, step up.
 if (basename(getwd()) == "tests") setwd("..")
@@ -21,12 +20,20 @@ source("R/sample_data.R")
 source("R/narrative.R")
 source("R/figure.R")
 source("R/guide.R")
+source("R/show_me.R")
 source("R/overview.R")
 source("R/research_metrics.R")
 source("R/runtime.R")
 source("R/session_state.R")
 source("R/help.R")
 source("R/statistics.R")
+source("R/tables.R")
+source("R/formats.R")
+source("R/attributes.R")
+source("R/scenarios.R")
+source("R/positions.R")
+source("R/script_export.R")
+source("R/layouts.R")
 
 pass <- 0; fail <- 0
 check <- function(label, ok) {
@@ -105,6 +112,36 @@ pc <- person_card(org_m, 1, groups_org)
 check("person card names the person",
       grepl(org_m$names[1], pc$title, fixed = TRUE))
 
+# Show me. Every part a Help answer can point at has a label, a
+# selector, and a sentence, and lives on a tab the app has or along the
+# top. The sentences follow the same writing rules as the rest of Help.
+check("every Show me part is complete",
+      all(vapply(SHOW_ME_PARTS, function(part) {
+        nzchar(part$label) && nzchar(part$selector) &&
+          nchar(part$text) > 30 &&
+          (is.na(part$tab) ||
+             part$tab %in% c("Explore", "Research", "Statistics"))
+      }, logical(1))))
+check("Show me sentences carry no dashes or contractions",
+      !any(grepl("\u2013|\u2014|[A-Za-z]'(t|s|re|ve|ll|d)\\b",
+                 vapply(SHOW_ME_PARTS, `[[`, "", "text"), perl = TRUE)))
+show_markup <- as.character(help_body())
+check("Help offers Show me on the answers about the screen",
+      lengths(regmatches(show_markup,
+                         gregexpr("data-show-me=", show_markup))) >= 10)
+check("a Show me button names its steps before it is pressed",
+      grepl("3 steps: Source, The map, The reading panel", show_markup,
+            fixed = TRUE))
+check("a Show me button for a part that does not exist stops the app",
+      inherits(tryCatch(show_me_button("nowhere"), error = identity),
+               "error"))
+wire_script <- as.character(show_me_script(list(x = list(
+  label = "x", tab = NA, selector = "#x", press = FALSE,
+  text = "ends </script><script>alert(1)</script>"))))
+check("a sentence cannot end the Show me script early",
+      lengths(regmatches(wire_script, gregexpr("</script>", wire_script,
+                                               fixed = TRUE))) == 1)
+
 # The walkthrough and the model guide carry their content.
 slides <- tour_slides()
 # The slides are counted against a floor rather than an exact number.
@@ -118,10 +155,9 @@ check("every walkthrough slide carries art and text",
 
 # Each slide has to survive the path the walkthrough puts it through.
 # The picture is markup, and the walkthrough hands it to HTML(), which
-# takes a character vector and nothing else. One slide built its picture
-# as a tag list instead, so pressing Next onto it stopped the
-# walkthrough with a message about a character vector and no mention of
-# the slide, the file, or the picture.
+# takes a character vector and nothing else. A slide whose picture is a
+# tag list would stop the walkthrough with a message about a character
+# vector and no mention of the slide, the file, or the picture.
 check("every walkthrough slide survives the walkthrough",
       all(vapply(slides, function(s) {
         is.character(s$art) && length(s$art) == 1 &&
@@ -151,8 +187,8 @@ check("groups are numbered by size, largest first",
       sum(many == 1) >= sum(many == 30))
 
 # Equally sized communities are still separate communities. Ranking on
-# size alone merged them, so the key showed fewer groups than the
-# summary counted.
+# size alone would merge them, and the key would show fewer groups than
+# the summary counts.
 tied <- relabel_groups(c(rep(1, 5), rep(2, 5), rep(3, 3),
                          rep(4, 3), rep(5, 1)))
 check("equally sized groups keep separate labels",
@@ -298,9 +334,9 @@ check("server answers with map, prose, legend, and table", ok_server)
 # reaching for something that is not there. Shiny sources app.R into an
 # environment of its own while source() from inside it loads into the
 # global environment, so a function in R/ cannot see a value assigned at
-# the top of app.R. The Overview screen hit exactly that and took the
-# whole app down on startup. This check builds the screens the same way
-# a fresh session does, from the sourced files alone.
+# the top of app.R, and a screen that reaches for one stops the whole
+# app on startup. This check builds the screens the same way a fresh
+# session does, from the sourced files alone.
 ok_screens <- tryCatch({
   markup <- as.character(overview_body())
   stopifnot(nchar(markup) > 2000)
@@ -318,8 +354,8 @@ ok_screens <- tryCatch({
   stopifnot(grepl("library(igraph)", igraph_script, fixed = TRUE))
   stopifnot(grepl("library(tidygraph)", tidy_script, fixed = TRUE))
   stopifnot(!grepl("library(igraph)", tidy_script, fixed = TRUE))
-  # The hero emblem and the worked example were the same picture for
-  # three versions. They are different functions now and must stay so.
+  # The hero emblem and the worked example are different pictures, and
+  # must stay so.
   stopifnot(as.character(overview_emblem()) != as.character(overview_art()))
   TRUE
 }, error = function(e) {
@@ -834,25 +870,31 @@ ok_session_guard <- tryCatch({
 check("a saved session cannot name a setting the app does not have",
       ok_session_guard)
 
-# Suite 14: the walkthrough, driven the way a reader drives it.
-#
-# Every slide is reached by pressing Next, and every slide is reached
-# again by pressing Back. Checking that the slides exist is not the same
-# as checking that they can be shown, and the difference between the two
-# is a control that fails partway through.
+# Suite 14: the walkthrough. Stepping between slides happens in the
+# browser, inside one dialog (the browser suite drives it), so here the
+# dialog is checked for what the browser needs: every slide present and
+# exactly one shown, Back hidden on the first slide, Start shown only on
+# the last, and a session that opens and closes it without error.
 ok_tour <- tryCatch({
   slides <- tour_slides()
+  n <- length(slides)
+  for (start in c(1, 2, n)) {
+    html <- as.character(tour_dialog(slides, start))
+    shown <- regmatches(html, gregexpr('class="tour-slide on"', html))[[1]]
+    stopifnot(
+      lengths(regmatches(html, gregexpr('class="tour-slide', html))) == n,
+      length(shown) == 1,
+      grepl(sprintf('data-step="%d"', start), html, fixed = TRUE),
+      grepl('class="btn tour-back" hidden', html, fixed = TRUE) == (start == 1),
+      grepl('tour-start" hidden', html, fixed = TRUE) == (start != n))
+  }
   app <- shinyAppFile("app.R")
   testServer(app, {
     session$setInputs(tour_seen = FALSE)
-    for (i in seq_len(length(slides) - 1)) {
-      session$setInputs(tour_next = i)
-    }
-    for (i in seq_len(length(slides) - 1)) {
-      session$setInputs(tour_back = i)
-    }
     session$setInputs(help_tour = 1)
+    session$setInputs(ov_open_tour = 1)
     session$setInputs(tour_done = 1)
+    session$setInputs(ov_open_upload = 1)
   })
   TRUE
 }, error = function(e) {
@@ -1130,7 +1172,7 @@ check("every reading is about the network in front of the reader",
 # would otherwise pass unnoticed.
 
 # A strength the measures cannot use is treated like any other unusable
-# value. Infinity broke eigenvector centrality and ended the session.
+# value. Eigenvector centrality cannot run with an infinite strength.
 inf_ties <- data.frame(from = c("A", "B", "C"), to = c("B", "C", "A"),
                        weight = c(1, Inf, 2))
 g_inf <- build_graph(inf_ties)
@@ -1208,7 +1250,7 @@ check("an offered method is written as chosen",
 
 # Values the page sends are claims, not facts. A selection left over from
 # a larger network, a selection that is not a number, and an unknown
-# sort column each broke an output before.
+# sort column must each leave every output working.
 ok_claims <- tryCatch({
   testServer(app, {
     session$setInputs(dataset = "org", size_by = "degree",
@@ -1255,17 +1297,21 @@ ok_bad_file <- tryCatch({
 check("a file of unusable strengths loads instead of ending the session",
       ok_bad_file)
 
-# The guard itself, with a failure forced. Every input this suite has
-# found that broke the measures is now cleaned on the way in, so no file
-# reaches the guard any more, and a guard nothing reaches is a guard
-# nothing tests. Each session sources R/ afresh, so overriding a
+# The guard itself, with a failure forced. Every input known to upset
+# the measures is cleaned on the way in, so no file reaches the guard,
+# and a guard nothing reaches is a guard nothing tests. Each session sources R/ afresh, so overriding a
 # function here would be undone, which is why the failure is planted in
 # a throwaway copy of the app instead.
 guard_dir <- file.path(tempfile("guard"), "app")
 dir.create(guard_dir, recursive = TRUE)
-file.copy(c("app.R", "R", "www"), guard_dir, recursive = TRUE)
+invisible(file.copy(c("app.R", "R", "www"), guard_dir, recursive = TRUE))
+# file.copy() keeps each file's permissions, so a checkout whose files
+# are read only gives a copy that cannot be written to. The copy is
+# made writable before the failure is planted in it.
+planted <- file.path(guard_dir, "R", "network_math.R")
+Sys.chmod(planted, mode = "0644", use_umask = FALSE)
 cat("\ncompute_layout <- function(...) stop(\"forced layout failure\")\n",
-    file = file.path(guard_dir, "R", "network_math.R"), append = TRUE)
+    file = planted, append = TRUE)
 ok_guard <- tryCatch({
   testServer(shinyAppFile(file.path(guard_dir, "app.R")), {
     session$setInputs(dataset = "org", size_by = "degree",
@@ -1339,6 +1385,314 @@ ok_tidy <- tryCatch({
 }, error = function(e) { cat("  tidy script error:", conditionMessage(e), "\n"); FALSE })
 check("the tidy script reproduces every number on screen", ok_tidy)
 
+# Every view of the map, in both dialects, on an undirected and a
+# directed sample, with every community algorithm. The script is run
+# with a people file and two people taken out, and each grouping it
+# writes is compared person by person with the one the app draws.
+view_run <- function(edges_df, dialect, method, people_df = NULL,
+                     removed = character(0), color_by = "detected") {
+  ed_csv <- tempfile(fileext = ".csv")
+  write.csv(edges_df, ed_csv, row.names = FALSE)
+  code <- export_script(method, "degree", dialect, palette = "deutan",
+                        color_by = color_by, removed = removed,
+                        directed = isTRUE(attr(edges_df, "directed")))
+  code <- sub("your_edges.csv", ed_csv, code, fixed = TRUE)
+  if (!is.null(people_df)) {
+    pp_csv <- tempfile(fileext = ".csv")
+    write.csv(people_df, pp_csv, row.names = FALSE)
+    code <- sub("your_people.csv", pp_csv, code, fixed = TRUE)
+  }
+  env <- new.env(parent = globalenv())
+  grDevices::pdf(NULL); on.exit(grDevices::dev.off())
+  suppressMessages(suppressWarnings(utils::capture.output(
+    eval(parse(text = code), envir = env))))
+  if (dialect == "igraph") {
+    igraph::as_data_frame(env$g, what = "vertices")
+  } else {
+    as.data.frame(tidygraph::as_tibble(tidygraph::activate(env$g, "nodes")))
+  }
+}
+# Runs a script drawn in one layout and returns how many rows its map
+# layout holds, which is one per person when the layout placed everyone.
+view_run_layout <- function(edges_df, dialect, key) {
+  ed_csv <- tempfile(fileext = ".csv")
+  write.csv(edges_df, ed_csv, row.names = FALSE)
+  code <- export_script("louvain", "degree", dialect, layout = key,
+                        directed = isTRUE(attr(edges_df, "directed")))
+  code <- sub("your_edges.csv", ed_csv, code, fixed = TRUE)
+  env <- new.env(parent = globalenv())
+  grDevices::pdf(NULL); on.exit(grDevices::dev.off())
+  suppressMessages(suppressWarnings(utils::capture.output(
+    eval(parse(text = code), envir = env))))
+  stopifnot(all(is.finite(env$xy)))
+  nrow(env$xy)
+}
+ok_views <- tryCatch({
+  for (sample_name in c("org", "advice")) {
+    ed_v <- get(paste0("sample_", sample_name, "_network"))()
+    m_v <- compute_metrics(build_graph(ed_v))
+    cp_v <- core_periphery(m_v)
+    pos_v <- equivalence_positions(m_v)
+    gone <- m_v$names[order(-m_v$betweenness)][1:2]
+    eff_v <- removal_effect(m_v, gone)
+    people_v <- data.frame(person = m_v$names,
+                           team = rep(c("North", "South", "", "East"),
+                                      length.out = m_v$n))
+    att_v <- attribute_codes(clean_people(people_v), m_v$names, "team")
+    for (meth in community_methods()) {
+      part <- community_partition(m_v$graph, meth)
+      for (dialect in c("igraph", "tidy")) {
+        nt <- view_run(ed_v, dialect, meth, people_v, gone, "attr:team")
+        i <- match(m_v$names, nt$name)
+        stopifnot(
+          igraph::compare(as.integer(factor(nt$group[i])), part$membership,
+                          "adjusted.rand") > 1 - 1e-9,
+          all((nt$core[i] == "Core") == cp_v$in_core),
+          all(as.character(nt$position[i]) == pos_v$labels[pos_v$codes]),
+          all((nt$status[i] == "Removed") == (m_v$names %in% eff_v$removed)),
+          all((nt$status[i] == "Cut off") == (m_v$names %in% eff_v$stranded)),
+          all(nt$attribute[i] == att_v$labels[att_v$codes]))
+      }
+    }
+  }
+  TRUE
+}, error = function(e) { cat("  view script error:", conditionMessage(e), "\n"); FALSE })
+check("both scripts draw every map view with the app's groupings", ok_views)
+
+# Each dialect draws all five views, and the one on screen comes last so
+# it is the map left showing.
+check("each script draws all five views, the one on screen last",
+      all(vapply(c("igraph", "tidy"), function(d) {
+        code <- export_script("louvain", "degree", d, color_by = "core",
+                              removed = "Ana")
+        lines <- strsplit(code, "\n")[[1]]
+        draws <- grep("draw_map\\((V\\(g\\)\\$|\")", lines, value = TRUE)
+        length(draws) == 5 && grepl("core", draws[5])
+      }, logical(1))))
+
+# People's names and a column name reach code a reader runs. A name
+# built to close the string and call something must come back out of
+# the script as the same text, with nothing run.
+hostile_name <- 'Ana"); system("echo pwned"); x <- c("\\'
+hostile_line <- paste0("q\nsystem(", '"echo"', ")\r\t", "\x01end")
+ok_quote <- tryCatch({
+  for (dialect in c("igraph", "tidy")) {
+    code <- export_script("louvain", "degree", dialect,
+                          color_by = paste0("attr:", hostile_name),
+                          removed = c(hostile_name, hostile_line, "Bo", "Cy"))
+    exprs <- parse(text = code)
+    env <- new.env()
+    for (e in exprs) {
+      if (is.call(e) && identical(e[[1]], as.name("<-")) &&
+          is.name(e[[2]]) &&
+          as.character(e[[2]]) %in% c("property", "removed")) {
+        eval(e, envir = env)
+      }
+    }
+    stopifnot(identical(env$property, hostile_name),
+              identical(env$removed[1:2],
+                        c(hostile_name, gsub("\x01", "", hostile_line))))
+  }
+  TRUE
+}, error = function(e) { cat("  quoting error:", conditionMessage(e), "\n"); FALSE })
+check("names written into the script stay text and cannot run", ok_quote)
+
+# A tidyverse session attaches purrr, whose simplify() is not igraph's.
+# The igraph script names igraph's in full, so reciprocal ties still
+# merge into one when purrr is attached ahead of igraph.
+ok_masked <- tryCatch({
+  suppressPackageStartupMessages(library(purrr))
+  nt <- view_run(sample_advice_network(), "igraph", "fast_greedy")
+  m_a <- compute_metrics(build_graph(sample_advice_network()))
+  length(unique(nt$group)) ==
+    community_partition(m_a$graph, "fast_greedy")$n_groups
+}, error = function(e) { cat("  masking error:", conditionMessage(e), "\n"); FALSE })
+check("the igraph script is not fooled by purrr's simplify", ok_masked)
+
+# The guard test above runs a copy of the app with compute_layout()
+# planted to fail, and a copy's files load into this same environment,
+# so the real one is loaded again before anything below draws a map.
+source("R/network_math.R")
+
+# Layouts. The crossing count is pinned to a hand count first, since
+# every recommendation rests on it: an X of two ties is one crossing
+# over three ties, and two ties that meet at a person do not cross.
+x_hand <- c(0, 1, 0, 1); y_hand <- c(0, 1, 1, 0)
+check("crossings match a hand count",
+      abs(count_crossings(x_hand, y_hand, rbind(c(1, 2), c(3, 4), c(1, 3))) - 1 / 3) < 1e-12 &&
+        count_crossings(x_hand, y_hand, rbind(c(1, 2), c(2, 3))) == 0)
+
+# Every layout a sample is offered draws everyone inside the unit
+# square, and draws them the same way every time.
+ok_layouts <- tryCatch({
+  for (sample_name in c("org", "referral", "advice", "message")) {
+    m_l <- compute_metrics(build_graph(get(paste0("sample_", sample_name, "_network"))()))
+    lib_l <- layout_library(m_l)
+    stopifnot(isTRUE(lib_l$compared), lib_l$recommended %in% lib_l$keys,
+              all(c("force", "stress", "groups") %in% lib_l$keys),
+              !any(c("tree", "layers") %in% lib_l$keys))
+    for (key in lib_l$keys) {
+      xy1 <- layout_coords(lib_l, key)
+      xy2 <- draw_layout(m_l, key)
+      stopifnot(nrow(xy1) == m_l$n, all(is.finite(c(xy1$x, xy1$y))),
+                all(xy1$x >= 0 & xy1$x <= 1 & xy1$y >= 0 & xy1$y <= 1),
+                isTRUE(all.equal(xy1, xy2)))
+    }
+  }
+  TRUE
+}, error = function(e) { cat("  layout error:", conditionMessage(e), "\n"); FALSE })
+check("every offered layout places everyone, the same way each time", ok_layouts)
+
+# Shape decides where it has a drawing of its own. A tree is drawn as a
+# tree, with no tie crossing another, and one way ties with no cycles
+# as layers. Neither is offered to a network without that shape.
+tree_g <- igraph::make_tree(40, 3, mode = "undirected")
+tree_e <- igraph::as_edgelist(tree_g)
+lib_tree <- layout_library(compute_metrics(build_graph(data.frame(
+  from = paste0("P", tree_e[, 1]), to = paste0("P", tree_e[, 2])))))
+check("a tree is recommended a tree layout, with no crossings",
+      lib_tree$recommended == "tree" && lib_tree$quality["tree", "crossings"] == 0 &&
+        grepl("no loops", lib_tree$reason, fixed = TRUE))
+dag_ed <- data.frame(from = paste0("P", c(1, 1, 2, 2, 3, 4, 5, 6, 3, 7)),
+                     to = paste0("P", c(2, 3, 4, 5, 6, 7, 7, 8, 8, 8)))
+attr(dag_ed, "directed") <- TRUE
+lib_dag <- layout_library(compute_metrics(build_graph(dag_ed)))
+cyc_ed <- dag_ed; cyc_ed <- rbind(cyc_ed, data.frame(from = "P8", to = "P1"))
+attr(cyc_ed, "directed") <- TRUE
+lib_cyc <- layout_library(compute_metrics(build_graph(cyc_ed)))
+check("one way ties without cycles get layers, and only they do",
+      lib_dag$recommended == "layers" && !"layers" %in% lib_cyc$keys)
+
+# The sentence only claims a measure the layout actually led on, and
+# never one on which every layout tied.
+ok_honest <- tryCatch({
+  for (sample_name in c("org", "referral", "advice", "message")) {
+    lib_h <- layout_library(compute_metrics(build_graph(
+      get(paste0("sample_", sample_name, "_network"))())))
+    q <- lib_h$quality; best <- lib_h$recommended
+    claim <- function(phrase, col, higher = FALSE) {
+      if (!grepl(phrase, lib_h$reason, fixed = TRUE)) return(TRUE)
+      v <- if (higher) -q[, col] else q[, col]
+      v[best] <= min(v) + 1e-9 && max(v) > v[best] + 1e-9
+    }
+    stopifnot(claim("fewest crossing", "crossings"), claim("truest", "stress"),
+              claim("clearest groups", "groups", TRUE),
+              claim("least crowding", "crowding"))
+  }
+  TRUE
+}, error = function(e) { cat("  reason error:", conditionMessage(e), "\n"); FALSE })
+check("the recommendation names only measures it actually led on", ok_honest)
+
+# The comparison runs when a network loads only while it is quick. A
+# network past the limit opens in the force layout at once and can be
+# compared on request.
+set.seed(5)
+mid_g <- igraph::sample_pa(LAYOUT_COMPARE_LIMIT, m = 3, directed = FALSE)
+mid_e <- igraph::as_edgelist(mid_g)
+mid_m <- compute_metrics(build_graph(data.frame(
+  from = paste0("P", mid_e[, 1]), to = paste0("P", mid_e[, 2]))))
+t_mid <- system.time(lib_mid <- layout_library(mid_m))[["elapsed"]]
+check("comparing layouts at the size limit takes a few seconds at most",
+      isTRUE(lib_mid$compared) && t_mid < 5)
+set.seed(6)
+over_g <- igraph::sample_pa(LAYOUT_COMPARE_LIMIT + 100, m = 3, directed = FALSE)
+over_e <- igraph::as_edgelist(over_g)
+lib_over <- layout_library(compute_metrics(build_graph(data.frame(
+  from = paste0("P", over_e[, 1]), to = paste0("P", over_e[, 2])))))
+check("a network past the limit opens at once and compares on request",
+      !isTRUE(lib_over$compared) && lib_over$recommended == "force" &&
+        layout_comparable(lib_over) &&
+        isTRUE(layout_compare(lib_over)$compared) && !is.null(lib_over$quality))
+
+# The page can send any layout name. Only one this network offers is
+# drawn; anything else is the recommendation.
+lib_org <- layout_library(org_m)
+check("an unknown or unsuitable layout falls back to the recommendation",
+      resolve_layout(lib_org, 'x"); system("echo")') == lib_org$recommended &&
+        resolve_layout(lib_org, "tree") == lib_org$recommended &&
+        resolve_layout(lib_org, NULL) == lib_org$recommended)
+
+# In the server, changing layout moves people without recomputing the
+# network: the measures and the payload the map was built from are the
+# same objects, and only the coordinates on show change.
+ok_switch <- tryCatch({
+  testServer(app, {
+    session$setInputs(dataset = "org", size_by = "degree",
+                      sort_by = "degree", label_mode = "key")
+    before <- bundle()
+    session$setInputs(layout_choice = "circle")
+    stopifnot(identical(before, bundle()), current_layout() == "circle")
+    circle_xy <- layout_coords(before$layouts, "circle")
+    stopifnot(isTRUE(all.equal(shown_payload()$nodes$x, circle_xy$x)))
+    session$setInputs(layout_choice = "not a layout")
+    stopifnot(current_layout() == before$layouts$recommended)
+    stopifnot(grepl("Circle by group|Layouts compared", output$layouts_body$html))
+  })
+  TRUE
+}, error = function(e) { cat("  switch error:", conditionMessage(e), "\n"); FALSE })
+check("changing layout moves people without recomputing the network", ok_switch)
+
+# Every layout the menu can hold is drawn by both scripts, so a reader
+# leaves with the arrangement they chose.
+ok_script_layouts <- tryCatch({
+  # The backbone needs a package the app does not require, so it is
+  # run only where that package is installed, as the app offers it.
+  skip <- c("tree", "layers", if (!requireNamespace("oaqc", quietly = TRUE)) "backbone")
+  for (key in setdiff(LAYOUTS$key, skip)) {
+    for (dialect in c("igraph", "tidy")) {
+      code <- export_script("louvain", "degree", dialect, layout = key)
+      stopifnot(grepl(LAYOUTS$label[LAYOUTS$key == key], code, fixed = TRUE))
+      nt <- view_run_layout(sample_org_network(), dialect, key)
+      stopifnot(nt == org_m$n)
+    }
+  }
+  for (dialect in c("igraph", "tidy")) {
+    stopifnot(view_run_layout(dag_ed, dialect, "layers") == 8)
+    stopifnot(view_run_layout(data.frame(from = paste0("P", tree_e[, 1]),
+                                         to = paste0("P", tree_e[, 2])),
+                              dialect, "tree") == 40)
+  }
+  # Layers without direction cannot be drawn, so the script falls back.
+  stopifnot(grepl("Force, groups together",
+                  export_script("louvain", "degree", "igraph", layout = "layers"),
+                  fixed = TRUE))
+  TRUE
+}, error = function(e) { cat("  script layout error:", conditionMessage(e), "\n"); FALSE })
+check("both scripts draw every layout the menu offers", ok_script_layouts)
+
+# Speed. The overlap pass finds close pairs with a grid, and the grid has
+# to find exactly the pairs a comparison of everyone with everyone does.
+set.seed(21)
+gx <- runif(900); gy <- runif(900)
+grid_pairs <- close_pairs(gx, gy, 0.03)
+all_d <- as.matrix(stats::dist(cbind(gx, gy)))
+all_pairs <- which(all_d < 0.03 & upper.tri(all_d), arr.ind = TRUE)
+check("the grid finds exactly the close pairs a full comparison finds",
+      setequal(paste(pmin(grid_pairs[, 1], grid_pairs[, 2]),
+                     pmax(grid_pairs[, 1], grid_pairs[, 2])),
+               paste(all_pairs[, 1], all_pairs[, 2])))
+
+# A small network carries every layout with its graph, so the browser
+# switches among them without asking the server.
+wire_org <- layouts_wire(lib_org)
+check("every layout of a small network travels with the graph",
+      setequal(names(wire_org), lib_org$keys) &&
+        all(vapply(wire_org, function(l) length(l$x) == org_m$n, logical(1))) &&
+        layouts_meta(lib_org)$recommended == lib_org$recommended)
+
+# A large network opens quickly, and every layout it offers is finished
+# within a few seconds after, which is what lets the browser switch
+# among them instantly a moment after the map appears.
+set.seed(8)
+big2_g <- igraph::sample_pa(2000, m = 3, directed = FALSE)
+big2_e <- igraph::as_edgelist(big2_g)
+big2_m <- compute_metrics(build_graph(data.frame(
+  from = paste0("P", big2_e[, 1]), to = paste0("P", big2_e[, 2]))))
+t_open <- system.time(lib_big2 <- layout_library(big2_m))[["elapsed"]]
+t_rest <- system.time(for (k in lib_big2$keys) layout_coords(lib_big2, k))[["elapsed"]]
+check("a 2,000 person network opens fast and finishes every layout soon after",
+      t_open < 2 && t_rest < 6 && all(lib_big2$keys %in% names(lib_big2$coords)))
+
 # The reading panel says what the numbers say. A three step path has two
 # people in between, not three; one name takes a singular verb; a list
 # with a remainder has one "and"; and no sentence leaves a double space.
@@ -1374,35 +1728,325 @@ check("betweenness matches the hand count on a path",
 check("harmonic closeness matches the hand count on a path",
       abs(hc[["A"]] - 11 / 18) < 1e-12 && abs(hc[["B"]] - 5 / 6) < 1e-12)
 
-# An interrupted runtime download. The fetch writes a megabyte and then
-# fails, with no network involved, and the folder must be empty after.
-# Every function replaced here is put back before the next check. The
-# curl package is optional for the app but required here, because this
-# check replaces one of its functions, so a missing install is said
-# plainly rather than left to read as a fault in the download code.
+# The managed download, with no network involved. Each case swaps in a
+# fake fetch and a fake published checksum, runs the real install, and
+# puts every replaced function back before the next check. The curl
+# package is optional for the app but required here, because these
+# checks replace one of its functions.
 if (!requireNamespace("curl", quietly = TRUE)) {
-  cat("  the curl package is needed for this check: install.packages(\"curl\")\n")
+  cat("  the curl package is needed for these checks: install.packages(\"curl\")\n")
 }
-ok_interrupt <- tryCatch({
+
+# Builds a small gzip archive shaped like the vendor's: a program at the
+# top and a library link beside it. Extra entries can be added to make
+# it hostile.
+fake_archive <- function(extra = NULL) {
+  src <- tempfile("tessera-src"); dir.create(src)
+  writeLines("#!/bin/sh\necho fake", file.path(src, "ollama"))
+  writeLines("library", file.path(src, "libggml.1.dylib"))
+  file.symlink("libggml.1.dylib", file.path(src, "libggml.dylib"))
+  if (!is.null(extra)) extra(src)
+  out <- tempfile("tessera-archive", fileext = ".tgz")
+  old <- setwd(src)
+  on.exit(setwd(old))
+  system2("tar", c("-czf", shQuote(out), "."), stdout = FALSE)
+  out
+}
+
+run_fake_install <- function(archive_path, checksum, fail_midway = FALSE) {
   real_root <- managed_root; real_platform <- host_platform
+  real_sum <- published_checksum; real_size <- remote_size
   real_stream <- curl::curl_fetch_stream
   fake_dir <- tempfile("tessera-data"); dir.create(fake_dir)
+  on.exit({
+    managed_root <<- real_root; host_platform <<- real_platform
+    published_checksum <<- real_sum; remote_size <<- real_size
+    utils::assignInNamespace("curl_fetch_stream", real_stream, ns = "curl")
+  })
   managed_root <<- function() fake_dir
-  host_platform <<- function() list(asset = "ollama-linux-amd64.tgz",
-                                    label = "Linux")
+  host_platform <<- function() list(id = "darwin", label = "macOS",
+                                    asset = "ollama-darwin.tgz",
+                                    packing = "gzip")
+  published_checksum <<- function(asset) checksum
+  remote_size <<- function(url) NA_real_
+  bytes <- readBin(archive_path, "raw", file.info(archive_path)$size)
   utils::assignInNamespace("curl_fetch_stream", function(url, fun, ...) {
-    fun(as.raw(rep(1, 1024 * 1024))); stop("connection reset by peer")
+    if (fail_midway) {
+      fun(as.raw(rep(1, 1024 * 1024))); stop("connection reset by peer")
+    }
+    fun(bytes)
   }, ns = "curl")
   res <- managed_install()
-  left <- length(list.files(fake_dir))
-  managed_root <<- real_root; host_platform <<- real_platform
-  utils::assignInNamespace("curl_fetch_stream", real_stream, ns = "curl")
-  unlink(fake_dir, recursive = TRUE)
-  !isTRUE(res$ok) && left == 0
-}, error = function(e) {
-  cat("  interrupt error:", conditionMessage(e), "\n"); FALSE
+  list(res = res, dir = fake_dir,
+       left = list.files(fake_dir, recursive = TRUE, all.files = TRUE))
+}
+
+good <- fake_archive()
+good_sum <- file_sha256(good)
+check("a checksum can be computed on this machine",
+      isTRUE(grepl("^[0-9a-f]{64}$", good_sum)))
+check("the published list is read by asset name",
+      identical(checksum_for(paste0(good_sum, "  ./ollama-darwin.tgz\n",
+                                    strrep("0", 64), "  ./other.tgz"),
+                             "ollama-darwin.tgz"), good_sum) &&
+        is.na(checksum_for("nonsense", "ollama-darwin.tgz")))
+
+r <- run_fake_install(good, good_sum, fail_midway = TRUE)
+check("an interrupted runtime download leaves nothing behind",
+      !isTRUE(r$res$ok) && length(r$left) == 0)
+
+r <- run_fake_install(good, strrep("a", 64))
+check("a download that misses its checksum is deleted unopened",
+      !isTRUE(r$res$ok) && length(r$left) == 0 &&
+        grepl("checksum", r$res$message))
+
+r <- run_fake_install(good, NA_character_)
+check("no published checksum means no download at all",
+      !isTRUE(r$res$ok) && length(r$left) == 0)
+
+escaping <- fake_archive(function(src) {
+  file.symlink("/etc", file.path(src, "escape"))
 })
-check("an interrupted runtime download leaves nothing behind", ok_interrupt)
+r <- run_fake_install(escaping, file_sha256(escaping))
+# Some tar programs refuse to create such a link at all and write a
+# plain file in its place, so the install can succeed there. Either way,
+# nothing under the runtime folder may point outside it afterward.
+check("an archive with a link out of its folder leaves no way out",
+      (!isTRUE(r$res$ok) && length(r$left) == 0) ||
+        length(links_escape(file.path(r$dir, "runtime"))) == 0)
+
+link_box <- tempfile("tessera-links"); dir.create(link_box)
+dir.create(file.path(link_box, "lib"))
+writeLines("x", file.path(link_box, "ollama"))
+file.symlink("../ollama", file.path(link_box, "lib", "inside"))
+file.symlink(tempdir(), file.path(link_box, "lib", "outside"))
+check("a link out of the runtime folder is found, and one inside is not",
+      identical(basename(links_escape(link_box)), "outside"))
+
+check("member names that climb out of the folder are caught",
+      setequal(unsafe_members(c("ollama", "./lib/a.so", "../x", "a/../../b",
+                                "/etc/passwd", "C:/x", "a\\b")),
+               c("../x", "a/../../b", "/etc/passwd", "C:/x", "a\\b")))
+
+r <- run_fake_install(good, good_sum)
+check("a matching archive installs and its program is found",
+      isTRUE(r$res$ok) &&
+        file.exists(file.path(r$dir, "runtime", "ollama")) &&
+        !any(grepl("\\.part$", r$left)))
+
+# Addresses and preferences, which reach curl and the page.
+check("only web addresses are used for the model",
+      valid_model_address("http://localhost:11434") &&
+        valid_model_address("https://models.example.org/") &&
+        !valid_model_address("file:///etc/passwd") &&
+        !valid_model_address("http://local host") &&
+        !valid_model_address("gopher://x") && !valid_model_address(NA))
+check("a status check never follows a file address",
+      !ollama_status("file:///etc/hosts")$running)
+check("preferences keep only values of the right shape",
+      pref_value_ok("palette", "deutan") && !pref_value_ok("palette", "x y") &&
+        !pref_value_ok("ollama_url", "file:///etc") &&
+        !pref_value_ok("ollama_model", "a; rm -rf ~") &&
+        pref_value_ok("setup_route", "managed") &&
+        !pref_value_ok("unknown", "anything"))
+
+# Who counts as sitting at the machine.
+req_of <- function(addr, fwd = NULL) {
+  e <- new.env(); e$REMOTE_ADDR <- addr
+  if (!is.null(fwd)) e$HTTP_X_FORWARDED_FOR <- fwd
+  e
+}
+check("a loopback visitor may manage the runtime",
+      client_is_local(req_of("127.0.0.1")) && client_is_local(req_of("::1")))
+check("a visitor from elsewhere may not",
+      !client_is_local(req_of("192.168.1.20")) &&
+        !client_is_local(req_of("127.0.0.1", "203.0.113.9")))
+
+# Exports that a spreadsheet would read as formulas.
+safe <- spreadsheet_safe(data.frame(name = c("=HYPERLINK(1)", "Ana", "+1",
+                                             "@x", "-y"),
+                                    n = c(-1, 2, 3, 4, 5)))
+check("exported names cannot run as spreadsheet formulas",
+      all(startsWith(safe$name[c(1, 3, 4, 5)], "'")) &&
+        safe$name[2] == "Ana" && is.numeric(safe$n) && safe$n[1] == -1)
+
+# A session file whose ties nest lists inside cells is refused.
+nested <- tempfile(fileext = ".json")
+writeLines('{"edges":[{"from":"a","to":{"x":[1,2]}},{"from":"b","to":"c"}]}',
+           nested)
+check("a session file with nested cells is refused",
+      !isTRUE(read_session(nested)$ok))
+
+# ---- Files in other shapes -----------------------------------------
+# Each reader is fed a small file of the kind another program writes,
+# and has to come back with the same ties a tie list would have given.
+cat("\nfile formats\n")
+zach <- igraph::make_graph("Zachary")
+igraph::V(zach)$name <- paste0("P", seq_len(igraph::vcount(zach)))
+igraph::V(zach)$club <- rep(c("north", "south"), 17)
+
+mat_file <- tempfile(fileext = ".csv")
+writeLines(c(",Ana,Ben,Cy", "Ana,0,1,2", "Ben,1,0,0", "Cy,2,0,0"), mat_file)
+r <- read_ties_upload(mat_file, "matrix.csv")
+check("a symmetric matrix reads as undirected ties, each pair once",
+      isTRUE(r$ok) && nrow(r$edges) == 2 &&
+        !isTRUE(attr(r$edges, "directed")) && sum(r$edges$weight) == 3)
+
+dmat <- tempfile(fileext = ".txt")
+writeLines(c(";Ana;Ben", "Ana;0;1", "Ben;0;0"), dmat)
+r <- read_ties_upload(dmat, "matrix.txt")
+check("an asymmetric semicolon matrix reads as directed, row to column",
+      isTRUE(r$ok) && nrow(r$edges) == 1 && r$edges$from == "Ana" &&
+        isTRUE(attr(r$edges, "directed")))
+
+tsv <- tempfile(fileext = ".tsv")
+writeLines(c("from\tto\tweight", "a\tb\t2", "b\tc\t1"), tsv)
+r <- read_ties_upload(tsv, "ties.tsv")
+check("a tab separated tie list reads like a comma separated one",
+      isTRUE(r$ok) && nrow(r$edges) == 2 && ncol(r$edges) == 3)
+
+gml_path <- tempfile(fileext = ".graphml")
+igraph::write_graph(zach, gml_path, "graphml")
+r <- read_ties_upload(gml_path, "club.graphml")
+check("GraphML brings its ties and its people's properties",
+      isTRUE(r$ok) && nrow(r$edges) == 78 && "club" %in% names(r$people))
+
+pajek <- tempfile(fileext = ".net")
+igraph::write_graph(zach, pajek, "pajek")
+check("a Pajek file reads", isTRUE(read_ties_upload(pajek, "club.net")$ok))
+
+hostile <- tempfile(fileext = ".graphml")
+writeLines(c('<?xml version="1.0"?>',
+             '<!DOCTYPE g [<!ENTITY x SYSTEM "file:///etc/passwd">]>',
+             "<graphml>&x;</graphml>"), hostile)
+check("GraphML that declares entities is refused unread",
+      !isTRUE(read_ties_upload(hostile, "bad.graphml")$ok))
+
+# ---- People attributes ----------------------------------------------
+cat("\npeople attributes\n")
+org <- compute_metrics(build_graph(sample_org_network()))
+org_people <- clean_people(sample_people("org"))
+check("the product studio's team and site can both group its map",
+      setequal(usable_attributes(org_people, org$names), c("team", "site")))
+
+with_ids <- org_people
+with_ids$email <- paste0(with_ids$name, "@example.org")
+check("a property that differs for nearly everyone is set aside",
+      !"email" %in% usable_attributes(with_ids, org$names))
+
+team <- attribute_codes(org_people, org$names, "team")
+check("categories are numbered largest first",
+      team$labels[1] == "Engineering" &&
+        sum(team$codes == 1) == max(tabulate(team$codes)))
+an <- attribute_analysis(org, team)
+check("teams in the sample keep mostly to themselves",
+      is.finite(an$ei) && an$ei < 0 && an$assortativity > 0.3)
+check("the groups in the ties follow the teams they were built from",
+      an$ari > 0.6)
+
+partial <- org_people[-(1:5), ]
+part <- attribute_codes(partial, org$names, "team")
+pa <- attribute_analysis(org, part)
+check("people without a value are left out and counted",
+      NOT_RECORDED %in% part$labels && pa$people_left_out == 5 &&
+        pa$ties_left_out > 0)
+
+# Brokerage on a network small enough to count by hand. A sends to B and
+# B sends to C, with A and C not tied. Changing who shares a category
+# with whom walks B through every role.
+tiny <- function(cats) {
+  ed <- data.frame(from = c("A", "B"), to = c("B", "C"), weight = 1)
+  attr(ed, "directed") <- TRUE
+  m <- compute_metrics(build_graph(ed))
+  people <- data.frame(name = c("A", "B", "C"), unit = cats)
+  br <- brokerage_roles(m, attribute_codes(people, m$names, "unit"))
+  br[br$name == "B", ]
+}
+check("coordinator: all three in one category",
+      tiny(c("x", "x", "x"))$coordinator == 1)
+check("consultant: the ends share a category the broker is outside",
+      tiny(c("x", "y", "x"))$consultant == 1)
+check("representative: the broker passes from its own category out",
+      tiny(c("x", "x", "y"))$representative == 1)
+check("gatekeeper: the broker lets something into its own category",
+      tiny(c("y", "x", "x"))$gatekeeper == 1)
+check("liaison: three different categories",
+      tiny(c("x", "y", "z"))$liaison == 1 && tiny(c("x", "y", "z"))$total == 1)
+
+und <- brokerage_roles(org, team)
+check("without direction, representative and gatekeeper are one role",
+      "representative_or_gatekeeper" %in% names(und) &&
+        !"gatekeeper" %in% names(und))
+
+# ---- Removal --------------------------------------------------------
+cat("\nwhat if someone leaves\n")
+chain <- compute_metrics(build_graph(data.frame(
+  from = c("a", "b", "c", "d"), to = c("b", "c", "d", "e"), weight = 1)))
+eff <- removal_effect(chain, "c")
+check("taking the middle of a chain strands the smaller side",
+      setequal(eff$stranded, c("d", "e")) && eff$pieces_after == 2 &&
+        eff$ties_lost == 2)
+check("fragmentation counts the pairs that can no longer meet",
+      abs(eff$fragmentation_after - (1 - (2 * 1 + 2 * 1) / (4 * 3))) < 1e-9)
+check("removing someone on the edge strands no one",
+      length(removal_effect(chain, "e")$stranded) == 0)
+kp <- key_player_ranking(chain)
+check("the ranking puts the middle of the chain first", kp$name[1] == "c")
+check("a removal is described in a sentence that names who leaves",
+      grepl("^If c left", describe_removal(eff)))
+
+# ---- Core and positions ---------------------------------------------
+cat("\ncore and positions\n")
+# A star with a dense center: four people all tied to each other, each
+# with two people of their own on the outside.
+center <- c("c1", "c2", "c3", "c4")
+pairs <- t(combn(center, 2))
+spokes <- cbind(rep(center, each = 2), paste0("o", 1:8))
+star <- compute_metrics(build_graph(data.frame(
+  from = c(pairs[, 1], spokes[, 1]), to = c(pairs[, 2], spokes[, 2]),
+  weight = 1)))
+cp <- core_periphery(star)
+check("the dense center is found as the core", setequal(cp$core, center))
+adj <- as.matrix(igraph::as_adjacency_matrix(as_plain_igraph(star$graph))) != 0
+ic <- cp$in_core
+use <- (outer(ic, ic, "&") | outer(!ic, !ic, "&")) & !diag(length(ic))
+check("the reported fit is the correlation the model defines",
+      abs(cp$fit - cor(as.numeric(adj[use]),
+                       as.numeric(outer(ic, ic, "&")[use]))) < 1e-9)
+
+# Two people on the outside of the same center person are tied to
+# exactly the same others, which is the definition of structural
+# equivalence, so each such pair must share a position.
+pos <- equivalence_positions(star)
+code_of <- function(nm) pos$codes[match(nm, star$names)]
+check("people with identical ties always share a position",
+      !is.null(pos) &&
+        all(vapply(seq(1, 7, by = 2), function(i) {
+          code_of(paste0("o", i)) == code_of(paste0("o", i + 1))
+        }, logical(1))))
+
+DATASET_CHOICES_FOR_TEST <- local({
+  env <- new.env()
+  line <- grep("^DATASET_CHOICES <- ", readLines("app.R", warn = FALSE))
+  block <- readLines("app.R", warn = FALSE)[line:(line + 4)]
+  eval(parse(text = paste(block, collapse = "\n")), envir = env)
+  unname(env$DATASET_CHOICES)
+})
+# A select menu set to a value outside its choices goes blank in the
+# browser and loads nothing, which no server side test can see. Every
+# place the Source menu is set to a value has to offer that value.
+app_text <- paste(readLines("app.R", warn = FALSE), collapse = "\n")
+starts <- gregexpr('updateSelectInput(session, "dataset"', app_text,
+                   fixed = TRUE)[[1]]
+check("the Source menu is only ever set to a value it offers",
+      starts[1] > 0 && all(vapply(starts, function(at) {
+        call <- substr(app_text, at, at + 300)
+        call <- sub("\\)\\s*\n.*$", ")", call)
+        value <- sub('(?s)^.*?selected = "([^"]+)".*$', "\\1", call, perl = TRUE)
+        before <- sub("selected = .*$", "", call)
+        value %in% DATASET_CHOICES_FOR_TEST ||
+          grepl(paste0('"', value, '"'), before, fixed = TRUE)
+      }, logical(1))))
 
 cat("\n", pass, "passed,", fail, "failed\n")
 if (fail > 0) quit(status = 1)

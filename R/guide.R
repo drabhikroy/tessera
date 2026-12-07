@@ -64,10 +64,59 @@ asq <- function(x, y, s, cls, delay = 0) {
           x - s / 2, y - s / 2, s, s, cls, delay)
 }
 
-# The seven slides of the first run walkthrough. Each one makes a single
+# The walkthrough as one dialog holding every slide. Back and Next step
+# between slides in the browser (see www/theme.js), so the dialog stays
+# open from the first slide to the last. A new dialog for each slide,
+# as Shiny's showModal() would build, closes and reopens it, and the
+# backdrop dims and brightens on every press.
+#
+# All the slides sit in the same place, one over another, so the dialog
+# takes the height of the tallest and never changes size between them.
+# Only the slide being shown is visible to the eye and to a screen
+# reader; the rest are hidden from both until their turn.
+tour_dialog <- function(slides = tour_slides(), start = 1) {
+  n <- length(slides)
+  start <- max(1, min(n, as.integer(start)))
+  slide_tags <- lapply(seq_len(n), function(i) {
+    s <- slides[[i]]
+    div(class = paste("tour-slide", if (i == start) "on"),
+        `data-index` = i,
+        `aria-hidden` = if (i != start) "true",
+        role = "group",
+        `aria-label` = sprintf("Slide %d of %d", i, n),
+        HTML(s$art),
+        tags$h2(class = "tour-title", s$title),
+        tags$p(class = "tour-text", s$text))
+  })
+  dots <- lapply(seq_len(n), function(j) {
+    tags$span(class = paste("tour-dot", if (j == start) "on"))
+  })
+  # The visible hidden attributes on the buttons are the starting state;
+  # the browser updates them as the reader moves through the slides.
+  hide <- function(when) if (when) NA else NULL
+  modalDialog(
+    class = "tour-modal",
+    div(class = "tour-stage", `data-step` = start, `data-count` = n,
+        slide_tags),
+    div(class = "tour-dots", `aria-hidden` = "true", dots),
+    div(class = "tour-live visually-hidden", `aria-live` = "polite"),
+    footer = tagList(
+      tags$button(type = "button", class = "btn tour-back",
+                  hidden = hide(start == 1), "Back"),
+      tags$button(type = "button", class = "btn btn-primary tour-next",
+                  hidden = hide(start == n), "Next"),
+      actionButton("tour_done", "Start", class = "btn btn-primary tour-start",
+                   hidden = hide(start != n)),
+      modalButton("Skip")
+    ),
+    easyClose = TRUE, size = "m"
+  )
+}
+
+# The slides of the first run walkthrough. Each one makes a single
 # point, in the order a new person meets the app: what it is, what to
-# feed it, how to read it, then the two deeper readings and the privacy
-# ground rules.
+# feed it, how to read it, what a people file adds, the deeper
+# readings, and the privacy ground rules.
 tour_slides <- function() {
   list(
     list(
@@ -94,9 +143,9 @@ tour_slides <- function() {
       title = "Bring a simple list of ties",
       text  = paste("A spreadsheet with two or three columns is enough:",
                     "who the tie is from, who it is to, and, if you have",
-                    "it, how strong. Save it as a CSV and drop it in, or",
-                    "start with a built in sample. Nothing else needs",
-                    "preparing."),
+                    "it, how strong. A who by whom matrix or a GraphML,",
+                    "GML, or Pajek file works too, or start with a built",
+                    "in sample. Nothing else needs preparing."),
       art   = stage(paste0(
         '<rect x="34" y="30" width="110" height="110" rx="8" class="v-card"/>',
         '<text x="52" y="56" class="v-code">from, to</text>',
@@ -136,6 +185,28 @@ tour_slides <- function() {
         adot(68, 122, 12, "n1", 0.7),
         asq(210, 58, 20, "n2", 0.7), asq(255, 90, 20, "n2", 0.8),
         asq(212, 122, 20, "n2", 0.9)
+      ))
+    ),
+    # Slide four introduces the people file, which is the step from
+    # seeing groups to asking whether the groups are the teams.
+    list(
+      title = "Add what you know about people",
+      text  = paste("A second file with a name and a team, site, or role",
+                    "per person lets Color by redraw the map by any of",
+                    "them. Switch between the groups in the ties and the",
+                    "teams on paper, and watch which boundaries hold."),
+      art   = stage(paste0(
+        '<rect x="22" y="34" width="132" height="102" rx="8" class="v-card"/>',
+        '<text x="36" y="60" class="v-code">name, team</text>',
+        '<text x="36" y="82" class="v-code">Maya, Design</text>',
+        '<text x="36" y="104" class="v-code">Tom, Sales</text>',
+        '<text x="36" y="126" class="v-code">Ines, Sales</text>',
+        tie(190, 60, 240, 82, 2, "tie", 0.3),
+        tie(240, 82, 196, 122, 2, "tie", 0.45),
+        tie(196, 122, 190, 60, 2, "tie", 0.6),
+        tie(240, 82, 280, 120, 2, "tie", 0.75),
+        adot(190, 60, 12, "n1", 0.8), asq(240, 82, 22, "n2", 0.9),
+        asq(196, 122, 22, "n2", 1.0), adot(280, 120, 10, "n3", 1.1)
       ))
     ),
     list(
@@ -212,7 +283,30 @@ tour_slides <- function() {
         'dur="2s" repeatCount="indefinite"/></circle>'
       ))
     ),
-    # Slide seven covers the optional model, which readers otherwise
+    # The what if follows the weak joints because it is the same
+    # question asked by the reader rather than answered by the app.
+    list(
+      title = "Ask what happens if someone leaves",
+      text  = paste("Choose anyone and press What if they left. They fade,",
+                    "their ties drop out, and anyone who would be cut off",
+                    "is ringed and named. Add more people to try a group",
+                    "leaving together, and bring them back the same way."),
+      art   = stage(paste0(
+        tie(70, 85, 130, 85, 2, "tie", 0.0),
+        tie(130, 85, 190, 85, 2, "tie-dim", 0.15),
+        tie(190, 85, 250, 60, 2, "tie", 0.3),
+        tie(190, 85, 250, 112, 2, "tie", 0.3),
+        tie(250, 60, 250, 112, 2, "tie", 0.45),
+        adot(70, 85, 11, "n1", 0.5), adot(130, 85, 11, "n1", 0.6),
+        adot(190, 85, 13, "dim", 0.7),
+        asq(250, 60, 18, "n2", 0.8), asq(250, 112, 18, "n2", 0.9),
+        # The people left stranded are ringed once the middle fades.
+        '<circle cx="250" cy="86" r="40" class="v-ring" opacity="0">',
+        '<animate attributeName="opacity" from="0" to="1" begin="1.2s" ',
+        'dur="0.4s" fill="freeze"/></circle>'
+      ))
+    ),
+    # The next slide covers the optional model, which readers otherwise
     # meet for the first time as a control that fails. Saying up front
     # what it does and does not do is cheaper than explaining it after
     # someone has pressed it.
@@ -233,7 +327,9 @@ tour_slides <- function() {
                     "ties and your view to a file you keep, and Resume",
                     "reads it back. A local language model is optional;",
                     "Local models in the header sets one up here, in",
-                    "steps, without leaving the app."),
+                    "steps, without leaving the app. Help, also in the",
+                    "header, can point out any part of the screen with",
+                    "Show me."),
       art   = stage(paste0(
         '<path d="M92,72 L160,34 L228,72 V138 H92 Z" class="v-house" ',
         'stroke-dasharray="360" stroke-dashoffset="360"><animate ',
@@ -250,19 +346,6 @@ tour_slides <- function() {
   )
 }
 
-# The local model guide. Written for someone who has never heard of a
-# local model. Structure: what it is, what stays private, how to set it
-# up, and an honest comparison of four models worth considering.
-# Each entry carries an id, which is the name the runtime knows it by
-# and the name a pull uses, and a memory figure, which is the working
-# set the model needs before the rest of the machine is accounted for.
-# The setup screen compares that figure against what the machine
-# reported to say which models fit.
-#
-# The four are ordered by download size rather than by preference, and
-# each one carries the thing it is bad at. A guide that lists only what
-# a model does well leaves the reader to discover the rest after a four
-# gigabyte download.
 # The vignette for the model slide: the reading panel on the left, a
 # small box on the right standing for the model, and one arrow between
 # them pointing the way the text travels. The arrow goes one way on
@@ -285,6 +368,20 @@ vignette_model <- function() {
   ))
 }
 
+# The local model guide. Written for someone who has never heard of a
+# local model. Structure: what it is, what stays private, how to set it
+# up, and an honest comparison of four models worth considering.
+#
+# Each entry carries an id, which is the name the runtime knows it by
+# and the name a pull uses, and a memory figure, which is the working
+# set the model needs before the rest of the machine is accounted for.
+# The setup screen compares that figure against what the machine
+# reported to say which models fit.
+#
+# The four are ordered by download size rather than by preference, and
+# each one carries the thing it is bad at. A guide that lists only what
+# a model does well leaves the reader to discover the rest after a four
+# gigabyte download.
 model_options <- function() {
   list(
     list(

@@ -260,8 +260,8 @@ describe_cards <- function(metrics, groups) {
 
   connected_line <- if (metrics$n_components == 1) {
     # The mean distance counts steps, not the people passed on the way.
-    # A three step path has only two people in between, so the earlier
-    # wording overstated it by one.
+    # A three step path has only two people in between, so the sentence
+    # speaks of steps rather than of people.
     sprintf("Everyone can reach everyone else. A message between two people typically takes about %s steps.",
             round(metrics$mean_dist, 1))
   } else {

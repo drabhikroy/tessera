@@ -108,3 +108,50 @@ preview_note <- function(shown, total, noun = "rows") {
          paste("Showing", shown, "of", total, noun,
                "here. Open the table for the rest."))
 }
+
+# Every table the app exports goes through here. A cell that begins with
+# an equals sign, a plus, a minus, or an at sign is read as a formula by
+# Excel, Numbers, and Sheets, and the names in these tables come from
+# whatever file was loaded, including a session file someone else sent.
+# Such a cell is written with a leading apostrophe, which spreadsheets
+# read as "this is text" and do not display. Number columns are left
+# alone, so a negative value stays a number.
+spreadsheet_safe <- function(df) {
+  df <- as.data.frame(df, stringsAsFactors = FALSE)
+  for (col in names(df)) {
+    if (is.factor(df[[col]])) df[[col]] <- as.character(df[[col]])
+    if (is.character(df[[col]])) {
+      risky <- !is.na(df[[col]]) & grepl("^[=+@\t\r-]", df[[col]])
+      df[[col]][risky] <- paste0("'", df[[col]][risky])
+    }
+  }
+  df
+}
+
+write_table <- function(df, path) {
+  utils::write.csv(spreadsheet_safe(df), path, row.names = FALSE)
+  invisible(path)
+}
+
+# A short preview of a table with the whole of it held beside it for the
+# open control, the pattern every long table on the Research tab uses.
+# Columns are passed as text, already formatted.
+preview_with_full <- function(headers, cells, justify, noun = "rows",
+                              shown = 10L) {
+  total <- if (length(cells) == 0) 0L else length(cells[[1]])
+  shown <- min(as.integer(shown), total)
+  tagList(
+    div(class = "table-scroll table-preview",
+      html_table(headers, lapply(cells, function(x) x[seq_len(shown)]),
+                 justify = justify, class = "people-table",
+                 name = "preview")),
+    preview_note(shown, total, noun),
+    div(class = "table-hidden", `aria-hidden` = "true",
+      html_table(headers, cells, justify = justify,
+                 class = "people-table", name = "full")))
+}
+
+# Numbers as text for a table cell, with n/a where there is no number.
+fixed_text <- function(column, digits) {
+  ifelse(is.finite(column), sprintf(paste0("%.", digits, "f"), column), "n/a")
+}

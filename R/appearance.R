@@ -41,10 +41,9 @@ palette_swatch <- function(hexes) {
 # preview of what it does.
 swatch_label <- function(text, palette_name, note = NULL) {
   # Name, then what the name is for, then the colors themselves, each on
-  # its own line and every line starting at the same left edge. Running
-  # the swatches on after the text put five rows of shapes at five
-  # different distances from the margin, which is the whole of why that
-  # list read as clutter: the eye had nothing to compare down.
+  # its own line and every line starting at the same left edge. Swatches
+  # run on after the text would sit at five different distances from
+  # the margin, and the eye would have nothing to compare down.
   #
   # The swatch hexes reuse the figure palettes, which mirror the CSS, so
   # the preview can never drift from the map.

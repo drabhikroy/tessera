@@ -6,8 +6,8 @@
    instead. */
 // Loads the real renderer inside jsdom with a Shiny stub, feeds it the
 // same wire format the server sends, and asserts on the resulting SVG.
-// This is the test that would have caught the blank map: the renderer
-// is exercised end to end without a browser.
+// A map that silently draws nothing is the failure this guards against:
+// the renderer is exercised end to end without a browser.
 
 import { JSDOM } from "jsdom";
 import { readFileSync } from "fs";
@@ -94,19 +94,22 @@ check("all four people render", svg.querySelectorAll(".node").length === 4);
 check("all four ties render as curved paths",
   svg.querySelectorAll("g:first-child path").length === 4);
 
-// The shape regression: a group 2 square must sit at its own center,
-// not at the origin corner.
+// Shapes are drawn around their own center and the person's group is
+// moved to where they sit, so a group 2 square's corners lie within a
+// node's width of the origin, and its group sits where its person is.
 const square = svg.querySelector(".node.group-2 .mark");
 const d = square.getAttribute("d");
 const firstX = parseFloat(d.slice(1).split(",")[0]);
+const placed = square.parentNode.getAttribute("transform");
+const placedX = parseFloat(placed.slice("translate(".length));
 check("square shape is placed at its center, not the corner",
-  firstX > 700);
+  Math.abs(firstX) < 40 && placedX > 700);
 check("the cut point carries its warning ring",
   !!svg.querySelector(".node.cut .cut-ring"));
 check("nodes are keyboard stops with spoken labels",
   svg.querySelectorAll('.node[tabindex="0"][aria-label]').length === 4);
 
-// Column form healing: the same data sent the broken way still renders.
+// Column form healing: the same data sent column by column still renders.
 handlers["graph-data"]({
   nodes: {
     id: [1, 2], label: ["A", "B"], x: [0.2, 0.8], y: [0.5, 0.5],
@@ -157,7 +160,10 @@ check("the fitted view is a bounded square, not the raw world",
 // node center and an incident edge endpoint both moved.
 const map = window.document.getElementById("network-map");
 const nodeEl = map.querySelector('.node[data-id="1"]');
-const beforeLabel = nodeEl.querySelector(".node-label").getAttribute("x");
+// A person's position is the transform on their group, which is the one
+// attribute that changes when they move.
+const placeOf = (el) => el.getAttribute("transform");
+const beforeLabel = placeOf(nodeEl);
 function pointer(type, x, y) {
   const ev = new window.Event(type, { bubbles: true });
   ev.clientX = x; ev.clientY = y; ev.pointerId = 1;
@@ -171,7 +177,7 @@ const edgeBefore = incident.getAttribute("d");
 pointer("pointerdown", 50, 50);
 pointer("pointermove", 200, 200);
 pointer("pointerup", 200, 200);
-const afterLabel = nodeEl.querySelector(".node-label").getAttribute("x");
+const afterLabel = placeOf(nodeEl);
 check("dragging a node moves it", beforeLabel !== afterLabel);
 check("an incident tie follows the dragged node",
   edgeBefore !== incident.getAttribute("d"));
@@ -181,6 +187,109 @@ pointer("pointerdown", 60, 60);
 pointer("pointerup", 61, 61);
 check("a press without movement still selects the person",
   inputs.selected_node === 1);
+
+// A new layout moves people in place. The drawing is not rebuilt, so
+// the same elements are still on screen, the selection survives, and a
+// tie follows its people to their new places.
+handlers["graph-data"](payload);
+handlers["select-node"](2);
+const layoutMap = window.document.getElementById("network-map");
+const adaEl = layoutMap.querySelector('.node[data-id="1"]');
+const adaLabelBefore = placeOf(adaEl);
+const adaTie = layoutMap.querySelector('path[data-from="1"]');
+const adaTieBefore = adaTie.getAttribute("d");
+handlers["layout-positions"]({ x: [0.9, 0.1, 0.1, 0.9], y: [0.9, 0.9, 0.1, 0.1] });
+check("a new layout moves people without rebuilding the map",
+  window.document.getElementById("network-map") === layoutMap &&
+  layoutMap.querySelector('.node[data-id="1"]') === adaEl &&
+  placeOf(adaEl) !== adaLabelBefore);
+check("ties follow their people to the new layout",
+  adaTie.getAttribute("d") !== adaTieBefore);
+check("the selection survives a change of layout",
+  inputs.selected_node === 2 &&
+  layoutMap.querySelector('.node[data-id="2"]').classList.contains("chosen"));
+const adaLabelAfter = placeOf(adaEl);
+handlers["layout-positions"]({ x: [0.5, 0.5], y: [0.5, 0.5] });
+check("positions for a different number of people are ignored",
+  placeOf(adaEl) === adaLabelAfter);
+handlers["clear-selection"]();
+
+// Switching layout happens in the browser. Every layout the server has
+// finished travels with the graph, so a change of the menu, or a press
+// of the button, moves everyone at once with no message to the server.
+// The button skips the recommendation under its own name, since that
+// would move nobody, and wraps back to Recommended at the end.
+const menuHost = window.document.createElement("div");
+menuHost.innerHTML = '<select id="layout_choice">' +
+  '<option value="auto">Recommended: Force</option>' +
+  '<option value="force">Force, groups together</option>' +
+  '<option value="stress">Stress, true distances</option>' +
+  '<option value="kk">Kamada Kawai</option></select>';
+window.document.body.appendChild(menuHost);
+const withLayouts = JSON.parse(JSON.stringify(payload));
+withLayouts.layouts = {
+  force: { x: [0.1, 0.9, 0.9, 0.1], y: [0.1, 0.1, 0.9, 0.9] },
+  stress: { x: [0.5, 0.9, 0.5, 0.1], y: [0.1, 0.5, 0.9, 0.5] },
+  kk: { x: [0.2, 0.8, 0.8, 0.2], y: [0.5, 0.5, 0.6, 0.6] }
+};
+// The earlier layout test moved the shared sample in place, so the
+// starting positions are set to the recommended layout's here, which is
+// what the server sends.
+withLayouts.nodes.forEach((n, i) => {
+  n.x = withLayouts.layouts.force.x[i];
+  n.y = withLayouts.layouts.force.y[i];
+});
+withLayouts.meta.layouts = { recommended: "force", info: [
+  { key: "force", label: "Force, groups together", about: "Pulls." },
+  { key: "stress", label: "Stress, true distances", about: "Steps." },
+  { key: "kk", label: "Kamada Kawai", about: "Springs." }] };
+handlers["graph-data"](withLayouts);
+const menu = window.document.getElementById("layout_choice");
+const nodeX = (id) => window.document.querySelector(
+  '#network-map .node[data-id="' + id + '"]').getAttribute("transform");
+const sentBefore = Object.keys(inputs).length;
+const adaStart = nodeX(1);
+const nextButton = window.document.querySelector(".map-next-layout");
+nextButton.click();
+check("the next layout button skips the recommendation's second entry",
+  menu.value === "stress");
+check("the next layout moves everyone at once, in the browser",
+  nodeX(1) !== adaStart && Object.keys(inputs).length === sentBefore);
+const caption = window.document.querySelector(".map-layout-caption");
+check("the map names the layout it changed to, for eyes and ears",
+  !!caption && caption.textContent.startsWith("Stress, true distances") &&
+  caption.getAttribute("aria-live") === "polite");
+nextButton.click();
+nextButton.click();
+check("the button wraps back to the recommendation",
+  menu.value === "auto" && nodeX(1) === adaStart &&
+  caption.textContent.startsWith("Recommended: Force"));
+menu.value = "kk";
+menu.dispatchEvent(new window.Event("change", { bubbles: true }));
+const adaAtKk = nodeX(1);
+check("choosing from the menu moves everyone at once", adaAtKk !== adaStart);
+// The server hears about a layout the browser already holds once the
+// changes pause, so its reply cannot land in the middle of a glide.
+check("the server is told after the move, not during it",
+  inputs.layout_choice === undefined);
+await new Promise((done) => setTimeout(done, 400));
+check("the server is told once changes pause", inputs.layout_choice === "kk");
+handlers["layout-cache"]({ layouts: { circle: { x: [0, 1, 1, 0], y: [0, 0, 1, 1] } } });
+menu.innerHTML += '<option value="circle">Circle by group</option>';
+menu.value = "circle";
+menu.dispatchEvent(new window.Event("change", { bubbles: true }));
+check("a layout that arrives later switches as fast as the rest",
+  nodeX(1) !== adaAtKk);
+handlers["layout-cache"]({ layouts: { rings: { x: [0, 1], y: [0, 1] } } });
+menu.innerHTML += '<option value="rings">Rings</option>';
+menu.value = "rings";
+const adaAtCircle = nodeX(1);
+menu.dispatchEvent(new window.Event("change", { bubbles: true }));
+check("a layout for a different number of people is never used",
+  nodeX(1) === adaAtCircle);
+check("a layout the browser does not hold is asked of the server at once",
+  inputs.layout_choice === "rings");
+menuHost.remove();
 
 // The glyph system: many groups stay visually distinct. Build a payload
 // with thirty six groups and confirm no two share a shape, variant, and
@@ -347,9 +456,9 @@ check("the live layout control is offered for a small network",
   !!liveButton && !liveButton.disabled);
 
 if (liveButton) {
-  const markOf = () => window.document
-    .querySelector('.node[data-id="1"] .mark');
-  const before = markOf().getAttribute("d") || markOf().getAttribute("cx");
+  const placeOne = () => window.document
+    .querySelector('.node[data-id="1"]').getAttribute("transform");
+  const before = placeOne();
   // requestAnimationFrame runs straight through here, so one press is
   // one frame rather than an unbounded loop.
   let frames = 0;
@@ -361,7 +470,7 @@ if (liveButton) {
   window.cancelAnimationFrame = () => {};
   liveButton.dispatchEvent(new window.Event("click", { bubbles: true }));
   check("starting the live layout moves the drawing",
-    (markOf().getAttribute("d") || markOf().getAttribute("cx")) !== before);
+    placeOne() !== before);
   check("the control reports that it is running",
     liveButton.getAttribute("aria-pressed") === "true");
 
@@ -397,12 +506,114 @@ if (liveButton) {
   if (homeButton) {
     homeButton.dispatchEvent(new window.Event("click", { bubbles: true }));
     check("the way back restores the layout the server sent",
-      (markOf().getAttribute("d") || markOf().getAttribute("cx")) === before);
+      placeOne() === before);
     check("the control reports that it stopped",
       liveButton.getAttribute("aria-pressed") === "false");
     check("going back to the computed layout releases every pin",
       !window.document.querySelector(".node.held"));
   }
+}
+
+// ---- A click chooses a person, and they stay chosen ------------------
+// A browser sends a click after every press and release. The press on
+// a person already chose them, so the click must not go on to reach the
+// map behind, where a click clears the choice: that chose and unchose
+// the person in one moment, and the panel flicked to them and back.
+{
+  const fresh = JSON.parse(JSON.stringify(payload));
+  handlers["graph-data"](fresh);
+  const clickMap = window.document.getElementById("network-map");
+  const bez = clickMap.querySelector('.node[data-id="2"]');
+  bez.setPointerCapture = () => {};
+  bez.releasePointerCapture = () => {};
+  const send = (el, type) => {
+    const ev = new window.Event(type, { bubbles: true });
+    ev.clientX = 10; ev.clientY = 10; ev.pointerId = 1;
+    el.dispatchEvent(ev);
+  };
+  send(bez, "pointerdown");
+  send(bez, "pointerup");
+  send(bez, "click");
+  check("a click on a person leaves them chosen", inputs.selected_node === 2);
+  send(clickMap, "click");
+  check("a click on empty map clears the choice", inputs.selected_node === null);
+}
+
+// ---- Springs --------------------------------------------------------
+// With springs on, dragging Ada pulls Bez and Cato, who are tied to
+// her, and Didi, tied only to Cato, less. Let go, Ada stays where she was
+// dropped and the others spring back to exactly where they were. Frames
+// are queued and run by hand here, a few at a time, since the springs
+// keep asking for frames for as long as anyone is held.
+{
+  // A page without an address has no storage in jsdom, so a small
+  // stand in takes its place. The app reads and writes it inside a try,
+  // so it copes without one, but the choice has to be stored to test it.
+  if (!window.localStorage) {
+    const store = {};
+    Object.defineProperty(window, "localStorage", { value: {
+      getItem: (k) => (k in store ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    } });
+  }
+  window.localStorage.setItem("tessera-springs", "on");
+  const queued = [];
+  window.requestAnimationFrame = (fn) => { queued.push(fn); return queued.length; };
+  window.cancelAnimationFrame = () => {};
+  const runFrames = (count) => {
+    for (let k = 0; k < count && queued.length > 0; k += 1) queued.shift()();
+  };
+  const fresh = JSON.parse(JSON.stringify(payload));
+  handlers["graph-data"](fresh);
+  const springMap = window.document.getElementById("network-map");
+  springMap.getBoundingClientRect = () => ({ left: 0, top: 0, width: 500, height: 500 });
+  const at = (id) => springMap.querySelector('.node[data-id="' + id + '"]').getAttribute("transform");
+  const start = { 1: at(1), 2: at(2), 3: at(3), 4: at(4) };
+  const ada = springMap.querySelector('.node[data-id="1"]');
+  ada.setPointerCapture = () => {};
+  ada.releasePointerCapture = () => {};
+  const press = (type, x, y) => {
+    const ev = new window.Event(type, { bubbles: true });
+    ev.clientX = x; ev.clientY = y; ev.pointerId = 1;
+    ada.dispatchEvent(ev);
+  };
+  press("pointerdown", 60, 60);
+  press("pointermove", 120, 160);
+  runFrames(30);
+  check("with springs on, the people tied to a dragged person follow",
+    at(2) !== start[2] && at(3) !== start[3]);
+  // Didi is tied to Cato, not to Ada, so the pull reaches her through
+  // Cato and is weaker by the time it does.
+  const shift = (id) => {
+    const [x0, y0] = start[id].match(/[-\d.]+/g).map(Number);
+    const [x1, y1] = at(id).match(/[-\d.]+/g).map(Number);
+    return Math.hypot(x1 - x0, y1 - y0);
+  };
+  check("someone two ties away moves less than someone tied directly",
+    shift(4) < shift(3));
+  const dropped = at(1);
+  press("pointerup", 120, 160);
+  runFrames(600);
+  check("let go, the dragged person stays where they were dropped",
+    at(1) === dropped && at(1) !== start[1]);
+  check("and everyone else settles back exactly where they were",
+    at(2) === start[2] && at(3) === start[3] && at(4) === start[4]);
+  check("once settled, no more frames are asked for", queued.length === 0);
+  const toggle = window.document.querySelector(".map-springs");
+  check("the map offers a springs control that says it is on",
+    !!toggle && toggle.getAttribute("aria-pressed") === "true");
+  toggle.click();
+  check("the control turns springs off and says so",
+    toggle.getAttribute("aria-pressed") === "false" &&
+    window.localStorage.getItem("tessera-springs") === "off");
+  const before2 = at(2);
+  press("pointerdown", 120, 160);
+  press("pointermove", 200, 240);
+  press("pointerup", 200, 240);
+  runFrames(30);
+  check("with springs off, a drag moves only the person dragged", at(2) === before2);
+  window.localStorage.removeItem("tessera-springs");
 }
 
 // ---- The table viewer -----------------------------------------------
@@ -589,6 +800,87 @@ chipDom.window.document.querySelector(".chip-row").appendChild(modelButton);
 modelButton.dispatchEvent(new chipDom.window.Event("click", { bubbles: true }));
 check("a model card sends the identifier it carries",
   sent.pull_choice === "qwen2.5:7b");
+
+// A click that is not on a chip is left alone. Every disclosure in the
+// app, on the Overview and in Help, opens through its default action, so
+// canceling that default anywhere closes every one of them at once.
+const plain = chipDom.window.document.createElement("details");
+plain.innerHTML = "<summary>Where your data goes</summary><p>Here.</p>";
+chipDom.window.document.body.appendChild(plain);
+delete sent.chip_person;
+const plainClick = new chipDom.window.MouseEvent("click",
+  { bubbles: true, cancelable: true });
+plain.querySelector("summary").dispatchEvent(plainClick);
+check("a click on a summary keeps its default", !plainClick.defaultPrevented);
+check("a click on a summary sends no person", !("chip_person" in sent));
+const bodyClick = new chipDom.window.MouseEvent("click",
+  { bubbles: true, cancelable: true });
+chipDom.window.document.body.dispatchEvent(bodyClick);
+check("a click on the page itself keeps its default",
+  !bodyClick.defaultPrevented);
+
+// ---- Show me walks through the parts it names -----------------------
+// The walk is built from the list R sends, so the test sends a small one
+// of its own, including a sentence with markup in it that must arrive
+// as text.
+const guideDom = new JSDOM(
+  "<body><nav class=\"navbar\"><a data-value=\"Explore\">Explore</a>" +
+  "<a data-value=\"Research\">Research</a></nav>" +
+  "<a id=\"open_help\" href=\"#\">Help</a>" +
+  "<select id=\"dataset\"></select><div id=\"layouts_body\"></div>" +
+  "<button data-show-me=\"source nowhere layouts\">Show me</button></body>",
+  { pretendToBeVisual: true, runScripts: "outside-only" });
+const gw = guideDom.window;
+gw.matchMedia = () => ({ matches: true });
+gw.TESSERA_SHOW_ME = {
+  source: { label: "Source", tab: "Explore", selector: "#dataset",
+            text: "Pick <b>one</b>.", press: true },
+  layouts: { label: "Map layouts", tab: "Research",
+             selector: "#layouts_body", text: "Scores.", press: false }
+};
+// jsdom lays nothing out, so every element is given a size here.
+gw.Element.prototype.getBoundingClientRect = function () {
+  return { left: 10, top: 10, width: 100, height: 30, right: 110,
+           bottom: 40, x: 10, y: 10 };
+};
+gw.Element.prototype.scrollIntoView = function () {};
+const tabsPressed = [];
+gw.document.querySelectorAll(".navbar a").forEach((link) =>
+  link.addEventListener("click", () => tabsPressed.push(link.textContent)));
+gw.eval(readFileSync("www/guide.js", "utf8"));
+const settle = () => new Promise((done) => setTimeout(done, 60));
+gw.document.querySelector("[data-show-me]")
+  .dispatchEvent(new gw.MouseEvent("click", { bubbles: true }));
+await settle();
+const gdoc = gw.document;
+check("Show me opens the walk", gw.tesseraShowMe.active());
+check("a name the list does not have is dropped from the walk",
+  gdoc.querySelector(".walk-count").textContent === "Step 1 of 2");
+check("the first step names its part",
+  gdoc.querySelector(".walk-title").textContent === "Source");
+check("the card text arrives as text, never as markup",
+  !gdoc.querySelector(".walk-text b") &&
+  gdoc.querySelector(".walk-text").textContent === "Pick <b>one</b>.");
+check("the step brings its tab forward", tabsPressed[0] === "Explore");
+check("the oval carries five rings",
+  gdoc.querySelectorAll(".walk-gyro svg").length === 5);
+check("the first step offers no Back",
+  gdoc.querySelector(".walk-back").style.visibility === "hidden");
+gdoc.querySelector(".walk-next").click();
+await settle();
+check("Next moves to the following part on its own tab",
+  gdoc.querySelector(".walk-title").textContent === "Map layouts" &&
+  tabsPressed.includes("Research"));
+check("the last step says Done",
+  gdoc.querySelector(".walk-next").textContent === "Done");
+gdoc.querySelector(".walk-back").click();
+await settle();
+check("Back returns to the part before",
+  gdoc.querySelector(".walk-title").textContent === "Source");
+gdoc.dispatchEvent(new gw.KeyboardEvent("keydown", { key: "Escape" }));
+check("Escape ends the walk and removes the layer",
+  !gw.tesseraShowMe.active() && !gdoc.querySelector(".beacon"));
+check("focus returns to Help", gdoc.activeElement.id === "open_help");
 
 // ---- A card says it is cut off only when it is ----------------------
 // The community card holds a menu, two numbers, and a sentence, and it

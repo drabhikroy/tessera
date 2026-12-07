@@ -1,14 +1,17 @@
-# Publishes a release when a version tag is pushed. The notes combine a
+# Drafts a release when a version tag is pushed. The notes combine a
 # stable overview, highlights, installation, and license from
 # RELEASE_TEMPLATE.md with the specific changes for that version from
 # NEWS.md, so a newcomer reading the release learns what the app is, and
 # a returning user can see what moved. A source archive is attached for
-# anyone citing or returning to a specific version.
+# anyone citing or returning to a specific version. Nothing is public
+# until the draft is published by hand.
 name: release
 
 on:
   push:
-    tags: ["v*"]
+    # Only a plain version tag starts a release, so a stray or
+    # experimental tag never produces a draft.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 # The only write this workflow needs is the release it publishes.
 permissions:
@@ -23,6 +26,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The gates that need nothing installed run again here, so a tag
+      # pushed past a red test run still cannot produce a release.
+      - name: Gates that must pass before a release
+        run: |
+          node tests/standards_test.mjs
+          node tests/palette_test.mjs
+          sh tests/release_notes_test.sh
+
+      - name: Tag matches the version in the app
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          grep -q "^Version: $VERSION\$" DESCRIPTION
+          grep -q "APP_VERSION <- \"$VERSION\"" R/info.R
 
       - name: Build the release notes
         id: notes
@@ -45,8 +64,8 @@ jobs:
           ' NEWS.md > /tmp/changes.md
 
           # The release page is titled with the app name and the bare
-          # version, matching every earlier release, rather than with the
-          # tag, which is what the page would otherwise be called.
+          # version rather than with the tag, which is what the page
+          # would otherwise be called.
           echo "title=Tessera $VERSION" >> "$GITHUB_OUTPUT"
 
           if [ -s /tmp/changes.md ]; then

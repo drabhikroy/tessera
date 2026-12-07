@@ -37,9 +37,9 @@ const check = (label, ok) => {
 };
 
 // The starting mode must be written on the document, not merely implied
-// by the stylesheet. This is the mismatch that made three earlier
-// toggles appear dead: the page looked dark while the control believed
-// it was light, so the first click changed nothing anyone could see.
+// by the stylesheet. If the page looks dark while the control believes
+// it is light, the first click changes nothing anyone can see and the
+// toggle appears dead.
 // Only the boot script matters here; other inline scripts on the page
 // belong to Shiny and its dependencies.
 const bootScript = [...doc.querySelectorAll("script")]
@@ -88,7 +88,8 @@ check("the app's own assets are version stamped",
 
 // The toggle is put into the page the way opening Settings puts it
 // there. A missing file is a failure, not a reason to skip the checks
-// below, since a skipped check is how this suite went quiet before.
+// below, since a suite that skips quietly is a suite that passes while
+// testing nothing.
 check("the toggle markup was given to the suite", !!toggleFile);
 if (toggleFile) {
   const dialog = doc.createElement("div");

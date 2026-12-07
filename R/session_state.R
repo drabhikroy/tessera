@@ -31,8 +31,8 @@ SESSION_FORMAT <- 1L
 # list travels with it, so a resumed session does not depend on the
 # original file still being where it was, or on the sample data being
 # the same version.
-session_snapshot <- function(edges, view) {
-  list(
+session_snapshot <- function(edges, view, people = NULL) {
+  snap <- list(
     format = SESSION_FORMAT,
     app = APP_NAME,
     version = APP_VERSION,
@@ -40,6 +40,10 @@ session_snapshot <- function(edges, view) {
     view = view,
     edges = edges
   )
+  # The people table rides along when there is one, so a session built
+  # on a tie list and a people file comes back with both.
+  if (!is.null(people) && nrow(people) > 0) snap$people <- people
+  snap
 }
 
 save_session <- function(path, snapshot) {
@@ -66,13 +70,32 @@ read_session <- function(path) {
       "That session file holds no ties, so there is nothing to put back",
       "on the map.")))
   }
-  edges <- as.data.frame(parsed$edges, stringsAsFactors = FALSE)
+  edges <- tryCatch(as.data.frame(parsed$edges, stringsAsFactors = FALSE),
+                    error = function(e) NULL)
+  # Every column has to be plain values. JSON can nest a list inside a
+  # cell, and a nested cell would reach the graph code as something no
+  # part of it expects.
+  if (is.null(edges) || !all(vapply(edges, is.atomic, logical(1)))) {
+    return(list(ok = FALSE, message = paste(
+      "That session file holds ties in a shape this app does not write,",
+      "so it was not loaded.")))
+  }
   if (ncol(edges) < 2) {
     return(list(ok = FALSE, message = paste(
       "That session file holds ties with only one end, which cannot be",
       "put on a map.")))
   }
+  # A people table that is damaged is dropped rather than refusing the
+  # whole session, since the ties are the work and the people file can
+  # be loaded again.
+  people <- tryCatch(as.data.frame(parsed$people, stringsAsFactors = FALSE),
+                     error = function(e) NULL)
+  if (!is.null(people) &&
+      (ncol(people) < 2 || !all(vapply(people, is.atomic, logical(1))))) {
+    people <- NULL
+  }
   list(ok = TRUE, edges = edges,
+       people = if (is.null(people)) NULL else clean_people(people),
        view = if (is.null(parsed$view)) list() else parsed$view,
        saved = parsed$saved,
        message = "Session restored.")
@@ -101,21 +124,36 @@ read_prefs <- function() {
   defaults <- default_prefs()
   # Unknown keys are dropped and missing ones take the default, so a
   # file written by a different version can never introduce a setting
-  # this version does not understand.
+  # this version does not understand. Each kept value is also checked
+  # for the shape it must have, because the palette becomes a class name
+  # in the page and the address and model name are handed to curl and to
+  # another program.
   for (key in names(defaults)) {
     value <- parsed[[key]]
-    if (!is.null(value) && length(value) == 1 && !is.na(value)) {
+    if (!is.null(value) && length(value) == 1 && !is.na(value) &&
+        pref_value_ok(key, as.character(value))) {
       defaults[[key]] <- as.character(value)
     }
   }
   defaults
 }
 
+pref_value_ok <- function(key, value) {
+  switch(key,
+    ollama_url = valid_model_address(value),
+    ollama_model = valid_model_name(value),
+    palette = value %in% PALETTE_NAMES,
+    setup_route = value %in% c("guided", "managed"),
+    FALSE)
+}
+
 write_prefs <- function(values) {
   current <- read_prefs()
   for (key in names(values)) {
-    if (key %in% names(current) && !is.null(values[[key]])) {
-      current[[key]] <- as.character(values[[key]])
+    value <- values[[key]]
+    if (key %in% names(current) && !is.null(value) && length(value) == 1 &&
+        !is.na(value) && pref_value_ok(key, as.character(value))) {
+      current[[key]] <- as.character(value)
     }
   }
   tryCatch({

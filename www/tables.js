@@ -515,33 +515,49 @@
     if (table) openTable(table, title, button);
   });
 
+  /* The element a click landed on, or the nearest one around it, that
+     carries the given attribute, or null when there is none. Only a
+     click on an element carrying the attribute is taken over here; any
+     other click keeps its default, so a section still opens, a box
+     still ticks, and a link still follows. */
+  function carrying(target, attribute) {
+    if (!target || !target.closest) {
+      target = target && target.parentElement;
+    }
+    if (!target || !target.closest) return null;
+    return target.closest("[" + attribute + "]");
+  }
+
   /* The person chips in the reading panel. The name is on the control
      as an attribute rather than inside a line of script written around
      it, so a name from an uploaded file is data the whole way through
      and never becomes something the browser runs. One listener serves
      every chip, including chips that do not exist yet. */
   document.addEventListener("click", function (event) {
-    var chip = event.target;
-    while (chip && chip !== document.body &&
-           !(chip.getAttribute && chip.hasAttribute("data-person"))) {
-      chip = chip.parentNode;
-    }
-    if (!chip || !chip.getAttribute) return;
+    var chip = carrying(event.target, "data-person");
+    if (!chip) return;
     if (!window.Shiny || !window.Shiny.setInputValue) return;
     event.preventDefault();
     window.Shiny.setInputValue("chip_person", chip.getAttribute("data-person"),
                                { priority: "event" });
   });
 
+  /* Bringing a person back after a what if, on the same footing as the
+     chips above: the name is an attribute and this reads it. */
+  document.addEventListener("click", function (event) {
+    var chip = carrying(event.target, "data-back");
+    if (!chip) return;
+    if (!window.Shiny || !window.Shiny.setInputValue) return;
+    event.preventDefault();
+    window.Shiny.setInputValue("what_if_back", chip.getAttribute("data-back"),
+                               { priority: "event" });
+  });
+
   /* The model cards on the setup screen, on the same footing as the
      chips above: the identifier is an attribute and this reads it. */
   document.addEventListener("click", function (event) {
-    var card = event.target;
-    while (card && card !== document.body &&
-           !(card.getAttribute && card.hasAttribute("data-model"))) {
-      card = card.parentNode;
-    }
-    if (!card || !card.getAttribute) return;
+    var card = carrying(event.target, "data-model");
+    if (!card) return;
     if (!window.Shiny || !window.Shiny.setInputValue) return;
     event.preventDefault();
     window.Shiny.setInputValue("pull_choice", card.getAttribute("data-model"),
