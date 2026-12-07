@@ -33,10 +33,12 @@ node tests/layout_test.mjs
 ```
 
 The first is the house writing standard: no em or en dashes anywhere, no
-contractions, no word from the banned lexicon in comments, strings, or
-documentation, and comments making up at least fifteen percent of the lines
-that hold something in every source file. The lexicon and its exemptions for
-names the languages define, such as `text-align`, live in `standards/`.
+contractions, no blocked word, American spelling throughout, and comments
+making up at least fifteen percent of the lines that hold something in every
+source file. The writing rules live in `house-standards/`, the copy every app
+carries, so change them in the house-standards repository rather than here.
+Tessera's own settings, including names the languages define such as
+`text-align`, are in `standards.config.json`.
 
 The second measures color. It reads `www/styles.css`, resolves all ten theme
 and palette states the way a browser would, and checks every token against

@@ -96,7 +96,7 @@ overview_emblem <- function() {
     c(4, 6), c(4, 7), c(5, 8), c(6, 9), c(7, 9), c(7, 10),
     c(9, 10), c(4, 9)
   )
-  centre <- function(cell) {
+  center <- function(cell) {
     c((cell$c - 1) * step + 30, (cell$r - 1) * step + 26)
   }
 
@@ -106,7 +106,7 @@ overview_emblem <- function() {
   ground <- character(0)
   for (r in 1:5) {
     for (c in 1:7) {
-      p <- centre(list(r = r, c = c))
+      p <- center(list(r = r, c = c))
       distance <- abs(c - 4) / 3.5 + abs(r - 3) / 2.5
       ground <- c(ground, sprintf(
         paste0('<rect x="%d" y="%d" width="16" height="16" rx="3" ',
@@ -116,8 +116,8 @@ overview_emblem <- function() {
   }
 
   lines <- vapply(joins, function(pair) {
-    a <- centre(live[[pair[1]]])
-    b <- centre(live[[pair[2]]])
+    a <- center(live[[pair[1]]])
+    b <- center(live[[pair[2]]])
     sprintf('<line x1="%d" y1="%d" x2="%d" y2="%d" class="em-join"/>',
             a[1], a[2], b[1], b[2])
   }, "")
@@ -128,7 +128,7 @@ overview_emblem <- function() {
   # four square motif of the mark itself.
   marks <- vapply(seq_along(live), function(i) {
     cell <- live[[i]]
-    p <- centre(cell)
+    p <- center(cell)
     half <- cell$size / 2
     inner <- if (cell$size >= 15) {
       sprintf(paste0('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" ',

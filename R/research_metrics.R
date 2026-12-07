@@ -161,7 +161,7 @@ global_diagnostics <- function(g, membership = NULL) {
       # weights = NA counts steps. Without it igraph reads the tie
       # weight column as a cost, so a pair joined by a strong tie comes
       # out further apart than a pair joined by a weak one, which is
-      # backwards for a column that means how much two people work
+      # backward for a column that means how much two people work
       # together. It also put this number above the diameter directly
       # beneath it, which is arithmetically impossible and was the sign
       # something was wrong.
@@ -376,7 +376,7 @@ export_script <- function(method = "louvain", size_by = "degree",
     "# The figure. Same layout family the app uses.",
     "ggraph(g, layout = \"fr\") +",
     "  geom_edge_link(alpha = 0.35, width = 0.4) +",
-    sprintf("  geom_node_point(aes(size = %s, colour = group,", measure),
+    sprintf("  geom_node_point(aes(size = %s, color = group,", measure),
     "                      shape = group)) +",
     "  geom_node_text(aes(label = name), repel = TRUE, size = 3) +",
     "  scale_size_continuous(range = c(2, 9)) +",

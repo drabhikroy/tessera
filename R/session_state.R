@@ -51,7 +51,7 @@ save_session <- function(path, snapshot) {
 # Reads a session file and says plainly what is wrong with it rather
 # than failing somewhere later. A file from a newer version is read
 # rather than refused: the fields this version does not know about are
-# ignored, which is friendlier than a version wall and costs nothing
+# ignored, which is kinder than a version wall and costs nothing
 # while the format stays additive.
 read_session <- function(path) {
   parsed <- tryCatch(jsonlite::read_json(path, simplifyVector = TRUE),

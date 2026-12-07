@@ -602,7 +602,7 @@ degree_shape <- function(gi) {
 # The comparison is against a random graph of the same size and density
 # whichever null the reader chose above, because that is the comparison
 # Watts and Strogatz defined. A degree preserving null would answer a
-# different question and would still be labelled small world.
+# different question and would still be labeled small world.
 small_world <- function(gi, reps, null_matrix = NULL) {
   observed_c <- one_number(transitivity(gi, type = "global"))
   giant <- giant_piece(gi)
@@ -982,12 +982,8 @@ network_statistics <- function(metrics, reps = 500,
 
 # What the local model is given.
 #
-# The model was previously handed three numbers per measure and asked to
-# write about them, which is a task with exactly one honest answer: read
-# the numbers back. Everything it produced was a list of numbers because
-# a list of numbers is all it had.
-#
-# So it gets the network instead. How many people, how many ties, how
+# Handed only a few numbers per measure, a model can do little more than
+# read them back. So it gets the network instead. How many people, how many ties, how
 # dense, how many groups, directed or not; then for each measure the
 # whole reading, which already says what this network has, what chance
 # produced, what the gap amounts to in things rather than in shares, and

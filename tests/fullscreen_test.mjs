@@ -1,9 +1,9 @@
 // fullscreen_test.mjs
 // Drives the full screen control against the page the server actually
 // sends, with the control row rendered as the app renders it and the
-// client script fetched from the server. Earlier suites built their own
-// markup and passed while the running app did nothing, so this one
-// starts from the real thing.
+// client script fetched from the server. A suite that builds its own
+// markup can pass while the running app does nothing, so this one starts
+// from the real thing.
 //
 // Usage: node tests/fullscreen_test.mjs <page.html> <graph.js> <controls.html>
 

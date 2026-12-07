@@ -471,9 +471,9 @@ server <- function(input, output, session) {
         "though people may sit in different places on the map."),
         type = "warning", duration = 10)
     }
-    # An error here ran inside the observer that sends the map, and an
-    # observer that errors ends the whole session, so one bad file used
-    # to take the app down. Any failure now reads as a message instead.
+    # This runs inside the observer that sends the map, and an observer
+    # that errors ends the whole session, so any failure is caught and
+    # shown as a message instead.
     built <- tryCatch({
       metrics <- compute_metrics(g)
       layout  <- compute_layout(metrics$graph)

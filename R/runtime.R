@@ -220,9 +220,8 @@ managed_install <- function(report = function(text) invisible(NULL)) {
 
   result <- tryCatch({
     # The download is streamed in chunks rather than fetched in one
-    # blocking call, so the reader is told how far along it is. The
-    # first version reported once at the start and then went silent for
-    # several minutes, which reads as a failure rather than as work.
+    # blocking call, so the reader is told how far along it is. Minutes of
+    # silence would read as a failure rather than as work.
     if (requireNamespace("curl", quietly = TRUE)) {
       connection <- file(archive, open = "wb")
       on.exit(try(close(connection), silent = TRUE), add = TRUE)
@@ -407,7 +406,7 @@ remove_runtime <- function() {
   })
 }
 
-# Which of the catalogue models fit the machine that was reported. The
+# Which of the catalog models fit the machine that was reported. The
 # memory figures are the working set each model needs with room for the
 # rest of the machine, which is why they sit above the download size.
 model_fit <- function(report) {
@@ -423,7 +422,7 @@ model_fit <- function(report) {
 
 # The model the app suggests, given what was reported. The rule is
 # plain: the largest model that is comfortable, or the smallest one in
-# the catalogue when nothing is.
+# the catalog when nothing is.
 recommended_model <- function(report) {
   fits <- model_fit(report)
   opts <- model_options()

@@ -1,6 +1,17 @@
+# Tessera (development version)
+
+## Changed
+
+- American spelling throughout, including the internal `center()`
+  helper, which was spelled the British way.
+- The writing gate, `tests/standards_test.mjs`, runs the shared house
+  standards from `house-standards/`, the copy every app in the portfolio
+  carries, with this app's settings in `standards.config.json`, in place
+  of its own word list. The comment floor stays with Tessera.
+
 # Tessera 0.25.1
 
-A repair round. Every fix below came from reading the app against what
+A repair release. Every fix below came from reading the app against what
 its own pages claim, running the claim, and keeping the cases that
 failed. Nothing here adds a feature.
 
@@ -67,7 +78,7 @@ failed. Nothing here adds a feature.
 
 # Tessera 0.25.0
 
-A correctness round. The Statistics tab was
+A correctness release. The Statistics tab was
 reported as failing with "argument is of length zero" on the messaging
 sample, and following that message led to two further problems that had
 been quietly wrong for longer.
@@ -85,7 +96,7 @@ been quietly wrong for longer.
   before it is used.
 - Distances are counted in steps rather than in tie weight. igraph reads
   a weight column as a cost, so a pair joined by a strong tie was coming
-  out further apart than a pair joined by a weak one, which is backwards
+  out further apart than a pair joined by a weak one, which is backward
   for a column that means how much two people work together. On the
   Research tab this had put the mean distance above the diameter printed
   directly under it, which is arithmetically impossible and is how it
@@ -104,7 +115,7 @@ been quietly wrong for longer.
   position. It happened to line up, because both graphs list people in
   the order the ties first mention them, but it would stop lining up the
   first time a node table arrived carrying people with no ties.
-- Three checks in the suite were red before this round began and were
+- Three checks in the suite were red before this release began and were
   not being seen, because shiny was attached partway down the file while
   the first screen it builds is constructed near the top, so the run
   aborted before it reached most of itself. The measure count in the
@@ -332,7 +343,7 @@ own network.
 - A benchmark that measures the cost of a frame on the machine the app
   is running on, and a live layout control that turns itself off with a
   stated reason above the size where a redraw stops fitting in a frame.
-  On the machine this round was built on the forces cost 13.5 ms per
+  On the machine this release was built on the forces cost 13.5 ms per
   frame at five thousand people, which is inside a frame; what does not
   keep up at that size is writing the positions back into the document,
   which is why the limit is set by measuring a redraw.
@@ -678,7 +689,7 @@ own network.
   before it reads it, and it reads four things: the operating system,
   the amount of memory, the number of cores, and whether a graphics
   processor is present. Nothing else, and nothing leaves the machine.
-  Once it has run, each model in the catalogue is marked comfortable,
+  Once it has run, each model in the catalog is marked comfortable,
   workable, or too large for this machine, and one is suggested.
 - Models can be downloaded from inside the app once a runtime exists,
   on either route, since a model pull is a fetch into the runtime's own

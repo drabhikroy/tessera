@@ -25,7 +25,7 @@ suppressPackageStartupMessages({
 # random, so without this the same file grouped into five communities on
 # one load and six on another, depending only on what had run before.
 # Restoring the old state keeps this from quietly fixing the randomness
-# of everything that runs afterwards.
+# of everything that runs afterward.
 with_seed <- function(seed, expr) {
   had <- exists(".Random.seed", envir = globalenv(), inherits = FALSE)
   old <- if (had) get(".Random.seed", envir = globalenv()) else NULL

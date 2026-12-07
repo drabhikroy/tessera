@@ -157,7 +157,7 @@ archive.
 
 Either way, once a runtime exists, models can be downloaded from inside
 the app. A separate control checks the machine, after saying what it
-will read, and marks each model in the catalogue as comfortable,
+will read, and marks each model in the catalog as comfortable,
 workable, or too large for the memory it found.
 
 ## Accessibility
@@ -290,10 +290,11 @@ node tests/palette_test.mjs
 node tests/layout_test.mjs
 ```
 
-The first is the house writing standard: no em or en dashes, no
-contractions, no word from the banned lexicon in comments, strings, or
-documentation, and a comment floor of fifteen percent in every source
-file. The second is the color audit described under Accessibility. The
+The first is the house writing standard, run from `house-standards/`,
+the copy every app in the portfolio carries. It rejects em and en
+dashes, contractions, blocked words in comments, strings, or
+documentation, and British spelling, and it holds every source file to a
+comment floor of fifteen percent. The second is the color audit described under Accessibility. The
 third checks the force layout behind the live map and then measures what
 a frame costs on the machine it is run on, which is the number that
 decides the size at which live layout is offered.

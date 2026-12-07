@@ -80,8 +80,8 @@ l1 <- compute_layout(org_m$graph)
 l2 <- compute_layout(org_m$graph)
 check("layout repeats exactly with the same seed", identical(l1, l2))
 
-# The wire format: rows, not columns. This is the regression test for
-# the blank map: a row record list survives Shiny serialization intact.
+# The wire format: rows, not columns. A row record list survives Shiny
+# serialization intact, and a column list leaves the map blank.
 wire <- payload_wire(graph_payload(org_m, compute_layout(org_m$graph)))
 check("wire nodes are a list of row records",
       is.list(wire$nodes) && !is.data.frame(wire$nodes) &&
@@ -352,7 +352,7 @@ ok_session <- tryCatch({
 })
 check("a session saves and resumes with its ties intact", ok_session)
 
-# Suite 7: the model catalogue and the fit rules. No network call is
+# Suite 7: the model catalog and the fit rules. No network call is
 # made here; only the arithmetic that decides which models are offered.
 ok_fit <- tryCatch({
   small <- list(os = "test", ram_gb = 8, cores = 4, accelerated = FALSE)
@@ -361,7 +361,7 @@ ok_fit <- tryCatch({
                 c("comfortable", "workable", "too large")))
   stopifnot(any(model_fit(small) == "too large"))
   stopifnot(all(model_fit(large) == "comfortable"))
-  # Every catalogue entry carries the two fields the setup screen reads.
+  # Every catalog entry carries the two fields the setup screen reads.
   stopifnot(all(vapply(model_options(),
                        function(m) nzchar(m$id) && is.numeric(m$min_ram),
                        logical(1))))
@@ -658,7 +658,7 @@ check("the power law fit returns three numbers on every igraph",
 #
 # igraph reads a weight column as a cost, so a pair joined by a strong
 # tie comes out further apart than a pair joined by a weak one, which is
-# backwards for a column that means how much two people work together.
+# backward for a column that means how much two people work together.
 # The mistake is invisible until the mean distance climbs above the
 # diameter printed directly beneath it, which is arithmetically
 # impossible, so that relationship is what is checked.
@@ -1126,9 +1126,8 @@ ok_specific <- tryCatch({
 check("every reading is about the network in front of the reader",
       ok_specific)
 
-# Robustness and security. Each check below reproduces a defect found
-# in the 0.25.0 quality review, so it fails on the code that had the
-# defect and passes on the fix.
+# Reliability and security. Each check below covers a failure mode that
+# would otherwise pass unnoticed.
 
 # A strength the measures cannot use is treated like any other unusable
 # value. Infinity broke eigenvector centrality and ended the session.
@@ -1162,9 +1161,9 @@ check("ordinary strengths are left exactly as given",
 
 # The overlap pass runs only while the map has room for it. Above that
 # it froze the screen for seconds without separating much.
-# Three thousand people, where the pass used to take about ten seconds
-# and now does not run. At 1,500 the old code still came in under the
-# limit, so a test at that size could not tell the two apart.
+# Three thousand people, where the pass would take about ten seconds and
+# so must not run. A smaller network would finish under the limit either
+# way and could not tell the two behaviors apart.
 set.seed(3)
 big <- igraph::sample_pa(3000, m = 2, directed = FALSE)
 big_el <- igraph::as_edgelist(big)
@@ -1304,7 +1303,7 @@ check("fixing the grouping seed leaves the session's own randomness alone",
 
 # The exported scripts reproduce the numbers on screen. They are run for
 # real, on a file whose strength column is not called weight, which is
-# the case both scripts used to get wrong in different ways.
+# the case most likely to break a script that assumes the default name.
 parity_ed <- sample_org_network(); names(parity_ed)[3] <- "strength"
 parity_csv <- tempfile(fileext = ".csv")
 write.csv(parity_ed, parity_csv, row.names = FALSE)

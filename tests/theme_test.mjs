@@ -1,16 +1,15 @@
 // theme_test.mjs
 // An end to end check of the appearance toggle against the real page the
-// server sends, not a reconstruction of it. Earlier rounds tested a
-// hand built copy of the markup and passed while the running app failed,
-// so this file starts from the served HTML and the served stylesheet.
+// server sends, not a reconstruction of it. A hand built copy of the
+// markup can pass while the running app fails, so this file starts from
+// the served HTML and the served stylesheet.
 //
 // Usage: node tests/theme_test.mjs <page.html> <styles.css> <toggle.html>
 //
-// The toggle has lived in the Settings dialog since 0.21.0, so it is not
-// in the served page. The third file is the button that dialog shows,
-// written by tests/render_controls.R from the same function the app
-// calls. Before this argument existed the suite found no button, failed
-// two checks, and quietly skipped every check that pressed it.
+// The toggle lives in the Settings dialog, so it is not in the served
+// page. The third file is the button that dialog shows, written by
+// tests/render_controls.R from the same function the app calls. Without
+// it the suite would find no button and skip every check that presses it.
 
 import { JSDOM } from "jsdom";
 import { readFileSync } from "fs";
