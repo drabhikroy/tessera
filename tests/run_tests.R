@@ -1274,6 +1274,52 @@ ok_claims <- tryCatch({
 check("stale, malformed, and unknown values from the page are absorbed",
       ok_claims)
 
+# Find a person works both ways. Choosing a name selects that person,
+# choosing Choose lets them go, and a person chosen on the map is named
+# in the menu, so the menu always offers a way back to everyone. The
+# messages the server sends to the page are recorded in place of
+# being sent.
+sent_types <- character(0)
+sent_inputs <- list()
+ok_pick <- tryCatch({
+  testServer(app, {
+    unlockBinding("sendCustomMessage", session)
+    session$sendCustomMessage <- function(type, message) {
+      sent_types <<- c(sent_types, type)
+    }
+    unlockBinding("sendInputMessage", session)
+    session$sendInputMessage <- function(inputId, message) {
+      sent_inputs[[length(sent_inputs) + 1]] <<- list(inputId, message)
+    }
+    session$setInputs(dataset = "referral", size_by = "degree",
+                      sort_by = "degree", label_mode = "key",
+                      person_pick = "")
+    nodes <- bundle()$payload$nodes
+    name <- sort(nodes$label)[3]
+    sent_types <<- character(0)
+    session$setInputs(person_pick = name)
+    stopifnot(identical(sent_types, "select-node"))
+    session$setInputs(selected_node = nodes$id[nodes$label == name])
+    sent_types <<- character(0)
+    session$setInputs(person_pick = "")
+    stopifnot(identical(sent_types, "clear-selection"))
+    session$setInputs(selected_node = NULL)
+    sent_inputs <<- list()
+    session$setInputs(selected_node = 5)
+    stopifnot(length(sent_inputs) == 1,
+              identical(sent_inputs[[1]][[1]], "person_pick"),
+              identical(sent_inputs[[1]][[2]]$value,
+                        nodes$label[match(5, nodes$id)]))
+    sent_types <<- character(0)
+    session$setInputs(person_pick = nodes$label[match(5, nodes$id)])
+    stopifnot(length(sent_types) == 0)
+  })
+  TRUE
+}, error = function(e) {
+  cat("  find a person error:", conditionMessage(e), "\n"); FALSE
+})
+check("Choose in Find a person lets the chosen person go", ok_pick)
+
 # A file the measures cannot cope with reads as a message, never as the
 # end of the session.
 bad_file <- tempfile(fileext = ".csv")

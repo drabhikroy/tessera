@@ -1,6 +1,6 @@
 Package: tessera
 Title: Social Network Analysis Dashboard
-Version: 1.0.0
+Version: 1.0.1
 Authors@R: 
     person("Abhik", "Roy", role = c("aut", "cre"))
 Description: A Shiny application for social network analysis. Turns a

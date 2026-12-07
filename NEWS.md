@@ -1,3 +1,15 @@
+# Tessera 1.0.1
+
+A small fix to choosing one person.
+
+## Fixed
+
+- Choose in Find a person now lets the chosen person go, the same as
+  clicking empty space on the map. The menu also follows the map: a
+  person chosen by clicking them, from a chip, or from the route finder
+  is named in the menu, and the menu returns to Choose when they are let
+  go, so it never names someone who is not chosen.
+
 # Tessera 1.0.0
 
 The first full release. Tessera turns a list of who works with whom into

@@ -805,14 +805,46 @@ server <- function(input, output, session) {
 
   # Finding a person by name and clicking a person chip both route
   # through the same door as a map click, so the reading panel cannot
-  # disagree about who is chosen.
+  # disagree about who is chosen. Choose, the first entry in the menu,
+  # lets the person go again, the same as clicking empty map. A request
+  # for what is already on screen is not passed on, because the menu
+  # also follows the map (below) and passing it on would draw the
+  # reading panel a second time for nothing.
   observeEvent(input$person_pick, {
-    req(input$person_pick != "")
     b <- bundle()
     req(b)
+    current <- selected_index()
+    if (!nzchar(input$person_pick)) {
+      if (!is.null(current)) {
+        session$sendCustomMessage("clear-selection", list())
+      }
+      return()
+    }
     id <- b$payload$nodes |> filter(label == input$person_pick) |> pull(id)
-    if (length(id) == 1) session$sendCustomMessage("select-node", id)
-  })
+    if (length(id) == 1 && !identical(as.integer(id), current)) {
+      session$sendCustomMessage("select-node", id)
+    }
+  }, ignoreInit = TRUE)
+
+  # The menu follows the map. A person chosen on the map, from a chip,
+  # or from the route finder is named in the menu, and letting them go
+  # returns it to Choose. A menu that kept naming someone no longer
+  # chosen would offer no way to let go, since picking the entry it
+  # already shows changes nothing.
+  observeEvent(input$selected_node, {
+    b <- bundle()
+    req(b)
+    idx <- selected_index()
+    name <- if (is.null(idx)) {
+      ""
+    } else {
+      b$payload$nodes$label[match(idx, b$payload$nodes$id)]
+    }
+    if (is.na(name)) name <- ""
+    if (!identical(name, isolate(input$person_pick) %||% "")) {
+      updateSelectInput(session, "person_pick", selected = name)
+    }
+  }, ignoreNULL = FALSE, ignoreInit = TRUE)
   observeEvent(input$chip_person, {
     b <- bundle()
     req(b)

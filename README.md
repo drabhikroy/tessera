@@ -506,7 +506,7 @@ license information with the matching version entry.
 Example:
 
 ```bash
-git tag -a v1.0.0 -m "Tessera 1.0.0"
+git tag -a v1.0.1 -m "Tessera 1.0.1"
 git push --follow-tags
 ```
 

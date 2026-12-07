@@ -328,8 +328,9 @@ help_body <- function() {
       tags$p(paste(
         "Click them on the map, or press Tab until they have focus and",
         "then Enter. Everything past their reach dims and the panel",
-        "rewrites itself for them. Click empty space, or use Back to the",
-        "whole network, to step out.")))
+        "rewrites itself for them. Find a person above the map picks",
+        "someone by name. To step out, click empty space, use Back to the",
+        "whole network, or set Find a person back to Choose.")))
       ),
       help_group("Going further",
     help_section("What is in the Research tab", show = "research",
